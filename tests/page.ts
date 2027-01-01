@@ -60,7 +60,7 @@ try {
     if (await js('document.querySelector("#text")')) throw new Error('the form is still open')
   })
   await step('attacks on both servers appear while they happen', async () => {
-    await press('Live'); await sees('No attacks yet'); one.see('203.0.113.9', '/.env', '/wp-login.php'); two.see('198.51.100.20', '/.git/config'); await sees('203.0.113.9'); await sees('198.51.100.20'); await sees('web-2'); await wide('Live'); await picture('live')
+    await press('Live'); await sees('No attacks yet'); one.see('203.0.113.9', '/.env', '/wp-login.php'); two.see('198.51.100.20', '/.git/config'); await sees('203.0.113.9'); await sees('198.51.100.20'); await sees('web-2'); await sees('Looks for .env files with passwords'); await sees('Tries to download the source code'); await sees('Also: Asks for a page that does not exist'); await wide('Live'); await picture('live')
   })
   await step('texts from an attacker stay text', async () => { one.see('203.0.113.66', '/<img/src=x/onerror=window.hacked=1>/.env'); await sees('onerror='); if (await js('window.hacked || document.querySelector("main img")')) throw new Error('the page ran it') })
   await step('pausing holds the list', async () => { await press('Pause'); one.see('203.0.113.77', '/.env'); await sees('1 new'); if (await js('document.body.innerText.includes("203.0.113.77")')) throw new Error('it did not wait'); await js(`[...document.querySelectorAll('button')].find(b => b.innerText.startsWith('Continue')).click()`); await sees('203.0.113.77') })

@@ -1,6 +1,6 @@
-import { computed, inject } from '@angular/core'
-import { patchState, signalStore, withComputed, withMethods, withState } from '@ngrx/signals'
-import { get, live, Refused, send, session, type Answer, type Lists, type Seen, type Start, type State } from './api.ts'
+import { computed, effect, inject } from '@angular/core'
+import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals'
+import { get, live, Refused, send, session, type Answer, type Lists, type Rule, type Seen, type Start, type State } from './api.ts'
 
 const MOST = 500
 export const say = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong'
@@ -18,6 +18,22 @@ export const Servers = signalStore({ providedIn: 'root' },
     drop: (id: string) => patchState(s, { list: s.list().filter(x => x.id !== id) }),
     can: (id: string, what: string) => s.list().find(x => x.id === id)?.can.includes(what) ?? false,
   })))
+
+/** What the rules of each server mean, in its own words: servers can have different modules and versions. */
+export const Meanings = signalStore({ providedIn: 'root' },
+  withState({ rules: {} as Record<string, Record<string, Rule>> }),
+  withMethods(s => ({
+    async load(id: string) { try { const list = await get<Rule[]>(`/api/servers/${id}/rules`); patchState(s, { rules: { ...s.rules(), [id]: Object.fromEntries(list.map(r => [r.id, r])) } }) } catch {} },
+    /** The clearest first: what may block says more than what is only watched. */
+    of(e: Seen): string[] {
+      const known = s.rules()[e.server] ?? {}, sure = (id: string) => known[id]?.original === 'block' ? 0 : 1
+      return e.rules.toSorted((a, b) => sure(a) - sure(b)).map(id => known[id]?.explain || id)
+    },
+  })),
+  withHooks((s, servers = inject(Servers)) => {
+    const have = new Map<string, string>()
+    return { onInit() { effect(() => { for (const x of servers.list()) if (x.state !== 'online') have.delete(x.id); else if (have.get(x.id) !== x.worker) { have.set(x.id, x.worker); void s.load(x.id) } }) } }
+  }))
 
 export const Events = signalStore({ providedIn: 'root' },
   withState({ list: [] as Seen[], held: undefined as Seen[] | undefined }),

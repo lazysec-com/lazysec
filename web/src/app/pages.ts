@@ -8,13 +8,13 @@ import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
 import { get, send, type Allowed, type Change, type Decision, type Limit, type Rule, type State } from './api.ts'
 import { Block } from './block.ts'
-import { Blocks, Events, say, Servers } from './stores.ts'
+import { Blocks, Events, Meanings, say, Servers } from './stores.ts'
 
 const LEVEL: Record<string, string> = { read: 'Read', block: 'Block', write: 'Full' }
 const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, Block],
+  imports: [DatePipe, HlmButton, HlmInput, RouterLink, Block],
   template: `
     <header class="mb-4 flex flex-wrap items-center gap-2">
       <h1 class="mr-auto text-lg font-semibold">Live</h1>
@@ -35,8 +35,9 @@ const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
           <span class="text-xs text-muted-foreground sm:text-sm"><time>{{ e.at | date: 'MMM d, HH:mm:ss' }}</time><span class="sm:block"><span class="sm:hidden"> · </span>{{ servers.names().get(e.server) }}</span></span>
           <button class="row-start-2 truncate text-left font-mono hover:underline sm:row-start-auto" title="Only this address" (click)="find.set(e.ip)">{{ e.ip }}</button>
           <div class="col-span-2 row-start-3 min-w-0 sm:col-span-1 sm:row-start-auto">
-            <p class="break-words">{{ e.text }}</p>
-            <div class="mt-1 flex flex-wrap gap-1">@for (r of e.rules; track r) { <span hlmBadge variant="secondary">{{ r }}</span> }</div>
+            <p class="break-words font-medium" [title]="e.rules.join(', ')">{{ e.means[0] ?? 'Noticed' }}</p>
+            <p class="mt-0.5 font-mono text-xs break-all text-muted-foreground">{{ e.text }}</p>
+            @if (e.means.length > 1) { <p class="mt-0.5 text-xs text-muted-foreground">Also: {{ e.means.slice(1).join('. ') }}</p> }
           </div>
           @if (e.ip) { <button hlmBtn variant="destructive" size="sm" class="col-start-2 row-span-2 row-start-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto" (click)="block().ask(e.ip)">Block</button> }
         </li>
@@ -45,9 +46,9 @@ const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
     <app-block />`,
 })
 export class Live {
-  protected events = inject(Events); protected servers = inject(Servers); protected block = viewChild.required(Block)
+  protected events = inject(Events); protected servers = inject(Servers); private meanings = inject(Meanings); protected block = viewChild.required(Block)
   protected find = signal(''); protected only = signal(''); protected val = value
-  protected list = computed(() => { const f = this.find().trim().toLowerCase(), o = this.only(); return this.events.shown().filter(e => (!o || e.server === o) && (!f || `${e.ip} ${e.text} ${e.rules.join(' ')}`.toLowerCase().includes(f))).slice(0, 200) })
+  protected list = computed(() => { const f = this.find().trim().toLowerCase(), o = this.only(); return this.events.shown().filter(e => !o || e.server === o).map(e => ({ ...e, means: this.meanings.of(e) })).filter(e => !f || `${e.ip} ${e.text} ${e.rules.join(' ')} ${e.means.join(' ')}`.toLowerCase().includes(f)).slice(0, 200) })
 }
 
 @Component({
