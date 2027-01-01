@@ -53,7 +53,7 @@ export const Blocks = signalStore({ providedIn: 'root' },
       patchState(s, { what, loading: true, ...(what === s.what() ? {} : { lists: [] }) })
       try { const lists = await get<Lists>(`/api/${what}`); if (s.what() === what) patchState(s, { lists, text: '' }) } catch (e) { patchState(s, { text: say(e) }) } finally { patchState(s, { loading: false }) }
     },
-    block: (ip: string, hours: number, reason: string, servers: string[]) => send<Answer[]>('/api/block', { ip, hours, reason, servers }),
+    block: (ip: string, hours: number, forever: boolean, reason: string, servers: string[]) => send<Answer[]>('/api/block', { ip, hours, forever, reason, servers }),
     unblock: (ip: string, servers: string[]) => send<Answer[]>('/api/unblock', { ip, servers }),
   })))
 

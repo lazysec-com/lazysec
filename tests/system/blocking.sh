@@ -71,6 +71,17 @@ lazysec-worker blocks | grep -q 'Nobody'; systemctl start lazysec-worker; sleep 
 scan 203.0.113.60; sleep 1; [ "$(from 203.0.113.60 /)" = hi ]; [ "$(stat -c %U /var/lib/lazysec/* | sort -u)" = lazysec ]
 ok "the emergency commands on the server work, also when the service is stopped"
 
+api /v1/blocks -d '{"ip":"198.51.100.7","forever":true}' | grep -q '"ok":true'; in_firewall "198.51.100.7 timeout 400d"; lazysec-worker blocks | grep -q '^198.51.100.7 *forever'
+lazysec-worker check 198.51.100.7 >/tmp/check; grep -q 'Blocked until somebody unblocks it' /tmp/check; grep -q 'AbuseIPDB: There is no AbuseIPDB key' /tmp/check; lazysec-worker check 203.0.113.9 | grep -q 'x .*\.env'; systemctl stop lazysec-worker; lazysec-worker check 198.51.100.7 | grep -q 'Blocked until'; systemctl start lazysec-worker; sleep 1.5; in_firewall 198.51.100.7
+[ "$(stat -c %U /var/lib/lazysec/* | sort -u)" = lazysec ]; api /v1/blocks/198.51.100.7 -X DELETE | grep -q '"ok":true'; not lazysec-worker check nonsense
+ok "forever means until somebody unblocks it, also after a restart; an address can be checked on the server"
+
+# The service itself reads what was put away, in the way logrotate does it, as the user it runs as.
+from 203.0.113.10 '/?secret=hunter2' >/dev/null; from 203.0.113.10 /no-such-page >/dev/null; sleep .5; L=/var/log/nginx/access.log; mv $L $L.1; chown www-data:adm $L.1; chmod 640 $L.1; install -o www-data -g adm -m 640 /dev/null $L; nginx -s reopen; sleep .5; from 203.0.113.10 /no-such-page >/dev/null; sleep .5; [ -e /var/log/nginx/access.log.1 ]; api '/v1/history?which=missing&group=path' >/tmp/missing; grep -q '"unread":0' /tmp/missing; grep -q '{"key":"/no-such-page","count":2' /tmp/missing
+gzip -k -c /var/log/nginx/access.log.1 >/var/log/nginx/access.log.2.gz; chown www-data:adm /var/log/nginx/access.log.2.gz; chmod 640 /var/log/nginx/access.log.2.gz; api '/v1/history?which=missing&group=path' | grep -q '{"key":"/no-such-page","count":3'; rm /var/log/nginx/access.log.2.gz
+api '/v1/history?which=passed&ip=203.0.113.10' >/tmp/passed; grep -q '"path":"/"' /tmp/passed; not grep -q hunter2 /tmp/passed; curl -s -m 5 -H "Authorization: Bearer $KEY" '127.0.0.1:9119/v1/history?which=all&find=.env' | grep -q '"rules":\["web-env"'
+ok "every request can be searched, also in logs that were put away, without what stands behind the question mark"
+
 ip link add tailscale0 type dummy; ip addr add 100.64.77.5/24 dev tailscale0; ip link set tailscale0 up; sleep 6; curl -s -m 3 http://100.64.77.5:9119/v1/hello | grep -q key
 not ip netns exec out curl -s -m 2 -H "Authorization: Bearer $KEY" http://100.64.77.5:9119/v1/hello
 ok "the firewall keeps others away from the API"

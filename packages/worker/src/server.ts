@@ -1,14 +1,16 @@
 /** The HTTP API: only on this server and its Tailscale address, and only with a key. */
 import { networkInterfaces } from 'node:os'
-import { API, ROUTES, may, range, openapi, problem, type Event, type Amount, type Hello, type Lookup, type Right, type Route, type RouteName } from '@lazysec/api'
+import { API, ROUTES, may, openapi, problem, type Event, type Amount, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
 import { writeFileSync } from 'node:fs'
 import type { Abuse } from './abuse.ts'
 import { crawler, type Blocker } from './blocker.ts'
 import type { Catalog } from './catalog.ts'
 import { VERSION } from './build.ts'
-import type { Engine } from './engine.ts'
-import { INTERNAL, LOOPBACK, PROXIES, SHARED, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
+import { siteName, type Engine } from './engine.ts'
+import { LOOPBACK, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
 import type { Key, Keys } from './keys.ts'
+import { search, type Search } from './history.ts'
+import { lookup } from './lookup.ts'
 import type { Names } from './names.ts'
 import { preview } from './preview.ts'
 import type { Store } from './store.ts'
@@ -42,6 +44,8 @@ export class Api {
   abuse: Abuse | undefined
   names: Names | undefined
   private trying = false
+  private searching = 0
+  private turn: Promise<unknown> = Promise.resolve()
   private version = 0
   private asked = 0
   /** How updates stand, and how to ask for one. Undefined if this build cannot update itself. */
@@ -144,13 +148,13 @@ export class Api {
         const wrong = problem(route.body, body)
         if (wrong) throw new Refusal(400, wrong)
       }
-      const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : await this.do(name, key, given, body)
+      const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : await this.do(name, key, given, body, request.signal)
       return result instanceof Response ? result : Response.json(result ?? { ok: true }, { headers: { 'cache-control': 'no-store' } })
     }
     throw new Refusal(other ? 405 : 404, other ? 'This address does not do that' : 'There is nothing here. See /v1/openapi.json')
   }
 
-  private async do(name: RouteName, key: Key, given: Record<string, string | number | undefined>, body: Record<string, unknown>): Promise<unknown> {
+  private async do(name: RouteName, key: Key, given: Record<string, string | number | undefined>, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const now = Date.now(), { engine, store } = this, change = (what: string, work: () => void) => { store.together(() => { work(); store.changed(key.name, what, now) }); engine.reload() }
     switch (name) {
       case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => may(key.right, r.right)).map(([n]) => n), right: key.right satisfies Right } satisfies Hello
@@ -166,8 +170,8 @@ export class Api {
         if (!ip) throw new Refusal(400, 'This is not an IP address')
         if (engine.mode !== 'block' || !this.blocker) throw new Refusal(409, 'This server only watches. Blocking is turned on in its config.toml')
         if (why && (why.always || body.force !== true)) throw new Refusal(409, `Not blocked: ${why.why}${why.always ? '' : '. Send "force": true if you are sure'}`)
-        store.changed(key.name, `blocked ${visitor(ip)}`, now)
-        if (!await this.blocker.block(visitor(ip), Number(body.hours ?? 24), String(body.reason ?? ''), key.name)) throw new Refusal(503, `Saved, but the firewall has a problem: ${this.blocker.firewall.text}`)
+        store.changed(key.name, `blocked ${visitor(ip)}${body.forever === true ? ' forever' : ''}`, now)
+        if (!await this.blocker.block(visitor(ip), Number(body.hours ?? 24), String(body.reason ?? ''), key.name, body.forever === true)) throw new Refusal(503, `Saved, but the firewall has a problem: ${this.blocker.firewall.text}`)
         return
       }
       case 'unblock': {
@@ -232,7 +236,7 @@ export class Api {
         engine.people.save(); store.changed(key.name, `looked at the suspect ${who}`, now)
         return
       }
-      case 'lookup': return this.lookup(this.one(given.ip), now)
+      case 'lookup': return lookup(engine, this.abuse, this.one(given.ip), now)
       case 'score': {
         const ip = this.one(given.ip), got = this.abuse ? await this.abuse.look(ip) : 'This server cannot ask AbuseIPDB'
         if (typeof got === 'string') throw new Refusal(409, got)
@@ -261,6 +265,22 @@ export class Api {
         try { writeFileSync(this.updates.request, '', { flag: 'wx' }) } catch (e) { if ((e as { code?: string }).code !== 'EEXIST') throw e }
         store.changed(key.name, 'asked for an update', now)
         return
+      case 'history': {
+        if (this.searching >= 5) throw new Refusal(429, 'Other searches are still running. Try again in a moment')
+        const { order, ...rest } = given, until = Number(given.until ?? now), since = Number(given.since ?? until - 86400000), ip = given.ip === undefined ? undefined : this.one(given.ip)
+        if (since >= until) throw new Refusal(400, '"since" must be before "until"')
+        this.searching++
+        // One after the other: each needs memory.
+        const mine = this.turn.then(() => search(engine, { which: 'attacks', group: '', sort: given.group ? 'count' : 'at', bars: 60, limit: 200, ...rest, since, until, down: order !== 'up', ip: ip && String(given.ip).includes('/') ? visitor(ip) : ip } as Search, undefined, signal)); this.turn = mine.catch(() => {})
+        try { return await mine } finally { this.searching-- }
+      }
+      case 'exceptions': return store.exceptions()
+      case 'except': {
+        const rule = engine.rules.get(String(body.rule)), site = siteName(String(body.site))
+        if (!rule) throw new Refusal(404, 'There is no such rule')
+        return change(`turned off ${rule.id} for ${site}`, () => { if (!store.except(rule.id, site, key.name, now)) throw new Refusal(409, 'This is already turned off there') })
+      }
+      case 'endException': { const x = store.exceptions().find(x => x.id === Number(given.id)); return change(`turned on ${x?.rule ?? 'a rule'} for ${x?.site ?? ''} again`, () => { if (!store.endException(Number(given.id))) throw new Refusal(404, 'There is no such entry') }) }
       case 'changes': return store.changes()
       case 'openapi': return openapi(VERSION)
       case 'live': throw new Error('handled before')
@@ -274,21 +294,9 @@ export class Api {
     const now = this.engine.limit(limit)
     return { count: Number(body.count), within: Number(body.within), hours: Number(body.hours ?? now.hours), suspect: !limit.suspect ? 0 : Number(body.suspect ?? now.suspect) }
   }
-  private blocked(who: string, now: number) { return this.store.decisionsOf(who, now - 400 * 86400000).some(d => d.state === 'blocked' && d.until > now) }
+  private blocked(who: string, now: number) { return !!this.store.blockOf(who, now) }
   private abuseState() { const f = this.abuse?.settings(); return f?.key ? 'on' : 'off' }
   private one(ip: unknown) { const a = address(String(ip).split('/')[0]!); if (!a) throw new Refusal(400, 'This is not an IP address'); return a }
-  /** What this server knows, without asking anybody. */
-  private lookup(ip: string, now: number): Lookup {
-    const { engine, store } = this, who = visitor(ip), decisions = store.decisionsOf(who, now - 400 * 86400000).slice(0, 20), block = decisions.find(d => d.state === 'blocked' && d.until > now), listed = this.abuse?.has(ip) ?? false, spared = engine.protected(ip, now)
-    const counts = new Map<string, number>(), { total, rules } = store.countsOf(ip)
-    for (const r of rules) counts.set(r.rule, r.n)
-    const r = engine.ranges.get(range(ip)), careful = inside(ip, SHARED) ? 'A VPN address that many people share: blocked for one hour only' : inside(ip, PROXIES) ? "One of Cloudflare's own servers, shared by many websites and visitors" : inside(ip, INTERNAL) ? 'An internal address' : ''
-    return {
-      ip, state: block ? 'blocked' : listed ? 'listed' : spared ? 'allowed' : '', text: block?.reason ?? (listed ? 'On the AbuseIPDB list of the worst addresses' : spared?.why ?? ''), until: block?.until ?? 0, events: total,
-      rules: [...counts].map(([id, count]) => ({ id, explain: engine.rules.get(id)?.explain ?? id, count })), decisions, suspect: engine.people.one(who, !!block), score: this.abuse?.score(ip) ?? null, listed, reported: store.reportedAt(ip), careful, range: r && r.until > now ? r.reason : '',
-    }
-  }
-
   private live(key: Key, all: boolean, last: string | null): Response {
     if (this.viewers.size >= MOST_VIEWERS) throw new Refusal(429, 'Too many open live views')
     let after = last !== null && /^[0-9]{1,15}$/.test(last) ? Number(last) : undefined

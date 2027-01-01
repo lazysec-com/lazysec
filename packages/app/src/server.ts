@@ -3,10 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { extname, join, normalize } from 'node:path'
-import { HOST_NAME, inside, network, inviteProblem, overlap, isTailscale, problem, readInvite, type Invite, type Net, type Schema } from '@lazysec/api'
+import { HOST_NAME, ROUTES, inside, network, inviteProblem, overlap, isTailscale, problem, readInvite, type Invite, type Net, type Schema } from '@lazysec/api'
 import type { News } from './messages.ts'
 import { SHORTEST, type Vault } from './vault.ts'
-import { ask, CLEAN, cleanAbuse, cleanLookup, cleanPreview, cleanScore, hello, Problem, Workers } from './workers.ts'
+import { ask, CLEAN, cleanAbuse, cleanHistory, cleanLookup, cleanPreview, cleanScore, hello, Problem, Workers } from './workers.ts'
 
 /** The Tailscale address of this computer: on Linux the interface is called tailscale0, on a Mac utun and a number. */
 export function tailscaleAddress(all = networkInterfaces()): string | undefined {
@@ -29,6 +29,8 @@ const SAFE = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-resource-policy': 'same-origin',
 }
 const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, IDS: Schema = { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{12}$' } }
+/** The same as the worker accepts. */
+const SEARCH = { type: 'object', properties: { ...Object.fromEntries(ROUTES.history.parameters.map(p => [p.name, p.schema])), server: { type: 'string', pattern: '^([0-9a-f]{12})?$' } } as Record<string, Schema> } as const
 const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
 const COUNT = { type: 'integer', minimum: 1, maximum: 10000 } as const, HOURS = { type: 'integer', minimum: 1, maximum: 720 } as const, PERCENT = { type: 'integer', minimum: 1, maximum: 100 } as const
 const ABUSE = { type: 'object', properties: { key: { type: 'string', pattern: '^([A-Za-z0-9]{20,200})?$' }, report: { type: 'boolean' }, list: { type: 'boolean' }, daily: { type: 'integer', minimum: 1, maximum: 100000 }, attack: PERCENT, other: PERCENT } } as const
@@ -195,6 +197,14 @@ export class App {
           try { return { server: s.id, text: '', found: cleanLookup(await ask(this.workers.get(s.id).server, `/v1/lookup/${encodeURIComponent(ip)}`)) } } catch (e) { return { server: s.id, text: (e as Error).message, found: null } }
         })))
       }
+      case 'POST /api/history': {
+        const { server, ...q } = await body(SEARCH), query = new URLSearchParams(Object.fromEntries(Object.entries(q).filter(([k]) => k in SEARCH.properties).map(([k, v]) => [k, String(v)]))).toString()
+        return Response.json(await Promise.all(this.workers.states().filter(s => s.state === 'online' && (!server || s.id === server)).map(async s => {
+          if (!s.can.includes('history')) return { server: s.id, text: 'This needs worker 0.8 or newer', found: null }
+          // A search that the page no longer waits for also ends on the server.
+          try { return { server: s.id, text: '', found: cleanHistory(await ask(this.workers.get(s.id).server, `/v1/history?${query}`, { wait: 40000, signal: request.signal })) } } catch (e) { return { server: s.id, text: (e as Error).message, found: null } }
+        })))
+      }
       case 'POST /api/standing': {
         const b = await body({ type: 'object', required: ['ips'], properties: { ips: { type: 'array', items: IP } } }), ips = [...new Set<string>(b.ips)].slice(0, 500)
         return Response.json(Object.fromEntries(await Promise.all(this.workers.states().filter(s => s.state === 'online').map(async s => {
@@ -203,8 +213,12 @@ export class App {
         }))))
       }
       case 'POST /api/block': {
-        const b = await body({ type: 'object', required: ['ip', 'servers', 'hours'], properties: { ip: IP, servers: IDS, hours: { type: 'integer', minimum: 1, maximum: 8760 }, reason: { type: 'string', maxLength: 200 } } })
-        return Response.json(await this.workers.each(this.some(b.servers), s => ask(s, '/v1/blocks', { method: 'POST', body: { ip: b.ip.split('/')[0], hours: b.hours, reason: b.reason ?? '' } })))
+        const b = await body({ type: 'object', required: ['ip', 'servers', 'hours'], properties: { ip: IP, servers: IDS, hours: { type: 'integer', minimum: 1, maximum: 8760 }, forever: { type: 'boolean' }, reason: { type: 'string', maxLength: 200 } } })
+        return Response.json(await this.workers.each(this.some(b.servers), s => {
+          // An older worker would ignore "forever" and block for some hours only.
+          if (b.forever && !this.workers.get(s.id).state.can.includes('history')) throw new Problem(409, 'Forever needs worker 0.8 or newer')
+          return ask(s, '/v1/blocks', { method: 'POST', body: { ip: b.ip.split('/')[0], hours: b.hours, reason: b.reason ?? '', ...(b.forever ? { forever: true } : {}) } })
+        }))
       }
       // One key for several servers. It goes straight to them: this program does not keep it.
       case 'POST /api/abuse': {
@@ -236,6 +250,8 @@ export class App {
         case 'abuse': { const b = await body(ABUSE); return go('/v1/abuse', 'PATCH', b) }
         case 'allow': { const b = await body({ type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$' }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/allowed', 'POST', { ip: b.ip, name: b.name }) }
         case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }
+        case 'except': { const b = await body({ type: 'object', required: ['rule', 'site'], properties: { rule: NAME_OF, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$' } } }); return go('/v1/exceptions', 'POST', { rule: b.rule, site: b.site }) }
+        case 'endexception': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/exceptions/${b.id}`, 'DELETE') }
         case 'update': return go('/v1/update', 'POST')
       }
     }

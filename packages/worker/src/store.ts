@@ -1,6 +1,6 @@
 /** The worker's memory: one SQLite file. */
 import { Database } from 'bun:sqlite'
-import type { Action, Allowed, AllowedName, Amount, Change, Decision, Event, Range } from '@lazysec/api'
+import type { Action, Allowed, AllowedName, Amount, Change, Decision, Event, Exception, Range } from '@lazysec/api'
 
 export const MOST_EVENTS = 1_000_000
 type Kind = 'rule' | 'limit' | 'module' | 'abuse'
@@ -29,6 +29,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS people(ip TEXT PRIMARY KEY, last INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS scores(ip TEXT PRIMARY KEY, score INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS reported(ip TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS exceptions(id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, site TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL, UNIQUE(rule, site));
       CREATE TABLE IF NOT EXISTS listed(ip TEXT PRIMARY KEY) WITHOUT ROWID;`)
   }
   together<T>(work: () => T): T { return this.db.transaction(work).immediate() }
@@ -46,6 +47,18 @@ export class Store {
     const order = q.after === undefined && q.since === undefined ? 'DESC' : 'ASC'
     return (this.db.query(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY id ${order} LIMIT ?`).all(...values, q.limit) as Row[]).map(event)
   }
+  /** Newest first, in the order in which they were read. `from` is the number given by `idAt`, so that each part is found at once. */
+  between(from: number, before: number, ip: string | undefined, limit: number) {
+    return (this.db.query(`SELECT * FROM events WHERE id >= ? AND id < ?${ip ? ' AND ip = ?' : ''} ORDER BY id DESC LIMIT ?`).all(from, before, ...(ip ? [ip] : []), limit) as Row[]).map(event)
+  }
+  idAt(since: number) { return (this.db.query('SELECT min(id) AS id FROM events WHERE at >= ?').get(since) as { id: number | null }).id ?? undefined }
+  firstEvent() { return (this.db.query('SELECT min(at) AS at FROM events').get() as { at: number | null }).at ?? undefined }
+
+  /** Rules that are turned off for one website. */
+  exceptions() { return this.db.query('SELECT * FROM exceptions ORDER BY id').all() as Exception[] }
+  except(rule: string, site: string, by: string, at: number) { return this.db.query('INSERT INTO exceptions(rule, site, at, by) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(rule, site, at, by).changes > 0 }
+  endException(id: number) { return (this.db.query('DELETE FROM exceptions WHERE id = ? RETURNING *').get(id) as Exception | null) ?? undefined }
+
   /** How often an address matched each rule. */
   countsOf(ip: string) {
     return {
@@ -67,6 +80,8 @@ export class Store {
   /** Changes when another program, such as a command of the owner, changed something. */
   version() { return (this.db.query('PRAGMA data_version').get() as { data_version: number }).data_version }
   decisions(limit = 500) { return this.db.query('SELECT * FROM decisions ORDER BY id DESC LIMIT ?').all(limit) as Decision[] }
+  /** The block that runs now, however long ago it began. */
+  blockOf(ip: string, now: number) { return (this.db.query("SELECT * FROM decisions WHERE ip = ? AND state = 'blocked' AND until > ? ORDER BY id DESC LIMIT 1").get(ip, now) as Decision | null) ?? undefined }
   decisionsOf(ip: string, since: number) { return this.db.query('SELECT * FROM decisions WHERE ip = ? AND at >= ? ORDER BY id DESC').all(ip, since) as Decision[] }
 
   position(source: string) { return (this.db.query('SELECT value FROM positions WHERE source = ?').get(source) as { value: string } | null)?.value }
@@ -122,6 +137,7 @@ export class Store {
   copyTo(other: Store) {
     for (const [kind, map] of [['rule', this.settings<Action>('rule')], ['limit', this.settings<Amount>('limit')]] as const) for (const [id, v] of map) other.set(kind, id, v)
     for (const a of this.allowed()) other.allow(a.ip, a.name, a.by, a.at)
+    for (const x of this.exceptions()) other.except(x.rule, x.site, x.by, x.at)
     for (const n of this.names()) for (const ip of n.ips) other.allow(ip, n.name, n.by, n.at)
     for (const t of this.db.query('SELECT * FROM trusted').all() as { ip: string; at: number }[]) other.trust(t.ip, t.at)
   }

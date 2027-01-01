@@ -4,10 +4,11 @@ import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
 import { Address, Suspects } from './more.ts'
-import { Blocked, Live, OneServer, ServerList } from './pages.ts'
+import { Monitor } from './monitor.ts'
+import { Blocked, OneServer, ServerList } from './pages.ts'
 import { say, Servers, Session } from './stores.ts'
 
-export const routes: Routes = [{ path: '', component: Live, title: 'Live · lazysec' }, { path: 'blocked', component: Blocked, title: 'Blocked · lazysec' }, { path: 'suspects', component: Suspects, title: 'Suspects · lazysec' }, { path: 'address', component: Address, title: 'Look up · lazysec' }, { path: 'address/:ip', component: Address, title: 'Look up · lazysec' }, { path: 'servers', component: ServerList, title: 'Servers · lazysec' }, { path: 'servers/:id', component: OneServer, title: 'Server · lazysec' }, { path: '**', redirectTo: '' }]
+export const routes: Routes = [{ path: '', component: Monitor, title: 'Monitor · lazysec' }, { path: 'blocked', component: Blocked, title: 'Blocked · lazysec' }, { path: 'suspects', component: Suspects, title: 'Suspects · lazysec' }, { path: 'address', component: Address, title: 'Look up · lazysec' }, { path: 'address/:ip', component: Address, title: 'Look up · lazysec' }, { path: 'servers', component: ServerList, title: 'Servers · lazysec' }, { path: 'servers/:id', component: OneServer, title: 'Server · lazysec' }, { path: '**', redirectTo: '' }]
 export const features = [withComponentInputBinding()]
 
 @Component({
@@ -66,7 +67,7 @@ export class Login {
     } @else { <app-login /> }`,
 })
 export class Root {
-  protected session = inject(Session); protected LINKS = [['/', 'Live'], ['/suspects', 'Suspects'], ['/blocked', 'Blocked'], ['/address', 'Look up'], ['/servers', 'Servers']] as const; private servers = inject(Servers)
+  protected session = inject(Session); protected LINKS = [['/', 'Monitor'], ['/suspects', 'Suspects'], ['/blocked', 'Blocked'], ['/address', 'Look up'], ['/servers', 'Servers']] as const; private servers = inject(Servers)
   protected suspects = computed(() => this.servers.list().reduce((n, s) => n + (s.state === 'online' ? s.suspects : 0), 0))
   constructor() { void this.session.open(); this.session.wait() }
 }

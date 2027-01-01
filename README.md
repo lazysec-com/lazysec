@@ -96,6 +96,17 @@ Requests by the server's IP are only recognised if the Nginx log says which webs
 
 **Suspects** attacked a website and then got normal answers from it, for example they sent a form or opened several pages. Nobody is blocked for that alone: check them in the interface.
 
+### All requests
+
+The Monitor shows what is suspicious, and for the last hour up to 30 days also every other request: what passed, missing pages that no rule caught, and errors. You can search, sort and count them by address, website, page, rule or answer.
+
+- Ordinary requests are not stored by lazysec. The worker reads them from your log files when you ask, also from those that were put away (`access.log.1`, `.2.gz`). So you can look back as far as your server keeps them, often 14 days.
+- It never shows the part after `?`, and replaces long codes in an address with `*`.
+- After 20 seconds of reading it stops and says how far it got.
+- From containers, only suspicious requests can be searched.
+
+**Not an attack?** turns a rule off for one website, and lets the visitor in again. It needs the website in the log:
+
 ### Nginx logs
 
 Nginx's usual log does not say which website was asked for. The installation offers to add it, or later:
@@ -116,7 +127,7 @@ host="$host" port=$server_port time=$request_time upstream="$upstream_addr" upst
 
 Without it, you see what it would block. If you are not sure yet, answer no during the installation, look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
 
-- An attacker is blocked on every port, also those of Docker containers: for 24 hours, and a day longer each time they return, up to 7. For IPv6 the whole `/64` is blocked.
+- An attacker is blocked on every port, also those of Docker containers: for 24 hours, and a day longer each time they return, up to 7. By hand, also forever. For IPv6 the whole `/64` is blocked.
 - Never blocked: the server itself, internal and Tailscale addresses, and the allowed list. Not blocked automatically: who logged in over SSH in the last 7 days, Cloudflare's servers, and search engines that prove who they are.
 - It has its own firewall table, `inet lazysec`, and never touches other rules. Blocks stay while the worker is stopped or updated.
 
@@ -124,6 +135,7 @@ On the server, also when the worker is not running:
 
 ```
 sudo lazysec-worker blocks                        # who is blocked
+sudo lazysec-worker check 203.0.113.9             # what is known about it, here and at AbuseIPDB (one request)
 sudo lazysec-worker unblock 203.0.113.9           # or --all
 sudo lazysec-worker allow 203.0.113.9 office      # never block
 sudo lazysec-worker allow home.example.com home   # never block the address of this name, looked up every 5 minutes

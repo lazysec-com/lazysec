@@ -139,6 +139,21 @@ Content-Type: application/json
 POST {{server}}/v1/update
 Authorization: Bearer {{key}}
 
+### Which missing pages are asked for most, in the last 24 hours. Also which=attacks, passed, errors, all; group=ip, site, path, rule, status
+GET {{server}}/v1/history?which=missing&group=path
+Authorization: Bearer {{key}}
+
+### All requests of one address
+GET {{server}}/v1/history?which=all&ip=203.0.113.9
+Authorization: Bearer {{key}}
+
+### Turn a rule off for one website. Undo: DELETE /v1/exceptions/ID
+POST {{server}}/v1/exceptions
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "rule": "web-env", "site": "www.example.com" }
+
 ### Who changed what
 GET {{server}}/v1/changes
 Authorization: Bearer {{key}}

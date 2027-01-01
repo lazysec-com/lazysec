@@ -2,12 +2,13 @@
 import type { Action, Amount, Decision, Event, Limit, Range, Rule } from '@lazysec/api'
 import { INTERNAL, LOOPBACK, PROXIES, SHARED, TAILSCALE, inside, network, overlap, range, visitor, type Net } from './ip.ts'
 import type { LimitKind, Module, RuleKind } from './modules.ts'
-import { clean, matches, readLine } from './read.ts'
+import { clean, matches, readLine, type Found } from './read.ts'
 import type { Store } from './store.ts'
 import { mask, People } from './suspects.ts'
 
 export type Line = { text: string; at?: number }
 const HOUR = 3600000, DAY = 24 * HOUR, TRUST = 7 * DAY
+export const siteName = (host: string) => host.toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
 export const MOST_COUNTERS = 50_000
 /** How `why` begins when DNS proved that it is one. */
 export const SEARCH_ENGINE = 'a search engine: '
@@ -27,6 +28,8 @@ export class Engine {
   changedLimits = new Map<string, Partial<Amount>>()
   ranges = new Map<string, Range>()
   allowed: Net[] = []
+  /** Rule and website, for rules that are turned off there. */
+  private excepted = new Set<string>()
   counters = new Map<string, Counter>()
   stats = { lines: 0, unknown: 0, recorded: 0 }
   /** For each log file of Nginx: does it say which website was asked for? */
@@ -56,6 +59,7 @@ export class Engine {
     this.actions = this.store.settings<Action>('rule')
     this.changedLimits = this.store.settings<Partial<Amount>>('limit')
     this.allowed = [...this.store.allowed().map(a => a.ip), ...this.store.names().flatMap(n => n.ips.map(visitor))].map(ip => network(ip)).filter(n => !!n)
+    this.excepted = new Set(this.store.exceptions().map(x => `${x.rule} ${x.site}`))
     this.ranges = new Map(this.store.ranges(Date.now()).map(r => [r.net, r]))
   }
   action(rule: RuleKind) { return this.actions.get(rule.id) ?? rule.action }
@@ -77,6 +81,13 @@ export class Engine {
     return
   }
 
+  /** Nginx chooses the website by the same name that it writes down, so nobody gets around a rule by sending another one. */
+  private here(rule: RuleKind, host: string | undefined) { return !this.excepted.size || !host || !this.excepted.has(`${rule.id} ${siteName(host)}`) }
+  /** Rules that fit. Those that only look for something new fit every time here. */
+  hits(module: Module, found: Found, at: number): RuleKind[] {
+    return module.rules.filter(r => r.events.has(found.kind.name) && this.action(r) !== 'off' && this.here(r, found.fields.host) && matches(r.where, r.unless, found.fields) && !(r.unlessBrowser && this.people.browses(found.ip, at)))
+  }
+
   /** Handles lines of one source and saves how far it got in the same step, so nothing is counted twice or skipped. */
   take(module: Module, lines: Line[], now: number, source?: string, position?: string): Event[] {
     const out: Event[] = []
@@ -91,7 +102,7 @@ export class Engine {
         if (found.kind.web && module.name === 'nginx' && source?.startsWith('nginx /')) this.named.set(source, !!found.fields.host)
         // A log cannot be from the future; a wrong time must not hide an event.
         const at = Math.min(found.at ?? line.at ?? now, now)
-        const hit = module.rules.filter(r => r.events.has(found.kind.name) && this.action(r) !== 'off' && matches(r.where, r.unless, found.fields) && !(r.unlessBrowser && this.people.browses(found.ip, at)))
+        const hit = this.hits(module, found, at)
           .filter(r => !r.firstTime.length || this.store.isNew(r.id, JSON.stringify(r.firstTime.map(f => f === 'ip' ? found.ip : found.fields[f] ?? '')).slice(0, 1000), at))
         if (found.kind.trusts) this.store.trust(visitor(found.ip), at)
         if (found.kind.web) this.people.note(found, hit.filter(r => r.attack !== 'none'), at, clean(found.fields.host || place, 100), () => !!this.spared(found.ip, now))
@@ -141,7 +152,7 @@ export class Engine {
   /** Counts one event for all its rules, until one of them reaches a limit. */
   judge(rules: RuleKind[], e: Event, now: number, decide: boolean) {
     const doubt: Doubt[] = []
-    for (const rule of rules) if (this.count(rule, e, now, decide, doubt)) return
+    for (const rule of rules) if (this.here(rule, e.fields.host) && this.count(rule, e, now, decide, doubt)) return
     if (decide && doubt.length && this.doubtful) this.doubts.push(doubt.find(d => d.attack) ?? doubt[0]!)
   }
   /** An event from the history, at the time when it happened. Only for trials: it decides inside the transaction. */

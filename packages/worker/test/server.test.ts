@@ -188,3 +188,17 @@ describe('suspects, names, networks, preview and AbuseIPDB', () => {
     expect((await ask('/v1/abuse', { method: 'PATCH', key: block, body: { key: '' } })).status).toBe(403); expect((await ask('/v1/abuse', { method: 'PATCH', body: { key: 'x y' } })).status).toBe(400); expect((await ask('/v1/abuse', { method: 'PATCH', body: { report: 'yes' } })).status).toBe(400)
   })
 })
+
+describe('history and exceptions', () => {
+  test('a search over the API, with every value checked', async () => {
+    attack('/.git/config', '198.51.100.201'); const q = `/v1/history?since=0&ip=198.51.100.201`
+    expect(await json(q)).toMatchObject({ total: 1, list: [{ path: '/.git/config', status: '403' }] }); expect((await json(`${q}&group=rule`)).groups.length).toBeGreaterThan(0)
+    const many = await Promise.all(Array.from({ length: 9 }, () => ask(q))), good = many.filter(r => r.status === 200).length; expect(good).toBeGreaterThanOrEqual(5); expect(many.every(r => r.status === 200 || r.status === 429)).toBe(true); expect((await ask(q)).status).toBe(200)
+    for (const bad of ['which=x', 'group=x', 'sort=x', 'limit=0', 'limit=5000', 'bars=101', 'ip=x', 'rule=A', 'status=1', 'since=5&until=5', `find=${'x'.repeat(201)}`]) expect((await ask(`/v1/history?${bad}`)).status, bad).toBe(400)
+  })
+  test('a rule is turned off for one website and on again', async () => {
+    const rule = engine.modules.find(m => m.name === 'nginx')!.rules[0]!.id, put = (body: unknown) => ask('/v1/exceptions', { method: 'POST', body })
+    expect((await put({ rule, site: 'Shop.example.com:443' })).status).toBe(200); expect((await put({ rule, site: 'shop.example.com' })).status).toBe(409); expect((await put({ rule: 'no-such-rule', site: 'a.example' })).status).toBe(404); expect((await put({ rule, site: 'a b' })).status).toBe(400)
+    const [x] = await json('/v1/exceptions'); expect(x).toMatchObject({ rule, site: 'shop.example.com', by: 'laptop' }); expect((await ask(`/v1/exceptions/${x.id}`, { method: 'DELETE' })).status).toBe(200); expect(await json('/v1/exceptions')).toEqual([]); expect((await ask(`/v1/exceptions/${x.id}`, { method: 'DELETE' })).status).toBe(404)
+  })
+})

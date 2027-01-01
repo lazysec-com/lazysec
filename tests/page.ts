@@ -1,6 +1,6 @@
 /** The page in a real browser, with two real workers and a stand-in for the firewall: bun tests/page.ts [folder for pictures]
  *  With --stay it keeps running, to look at it yourself. */
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeInvite, type Right } from '../packages/api/src/index.ts'
@@ -22,20 +22,22 @@ const temp = mkdtempSync(join(tmpdir(), 'lazysec-page-')), MODULES = process.env
 const chrome = [process.env.CHROME ?? '', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync)
 if (!chrome) throw new Error('There is no Chrome here. Set CHROME')
 class Fake extends Firewall { override add = async () => true; override remove = async () => true; override sync = async () => true; override clear = async () => true }
-const stamp = () => { const [, d, m, y, t] = new Date().toUTCString().split(/[ ,]+/); return `${d}/${m}/${y}:${t} +0000` }
+const stamp = (at = Date.now()) => { const [, d, m, y, t] = new Date(at).toUTCString().split(/[ ,]+/); return `${d}/${m}/${y}:${t} +0000` }
 /** A stand-in for AbuseIPDB. */
 const KEY = 'a1'.repeat(40), others = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: r => r.headers.get('key') !== KEY ? Response.json({}, { status: 401 }) : Response.json({ data: r.url.includes('blacklist') ? [{ ipAddress: '192.0.2.200' }] : { abuseConfidenceScore: 7, totalReports: 12, numDistinctUsers: 4, isp: 'Example Hosting', countryCode: 'NL' } }) })
 let looks = false // what the servers have besides Nginx
 const server = (name: string, mode: 'block' | 'watch', right: Right, port: number) => {
-  const store = new Store(':memory:'), engine = new Engine(all, store, () => [], mode), file = join(temp, name), key = addKey(file, 'page', right), api = new Api(engine, store, new Keys(file), port, name, false)
+  const store = new Store(':memory:'), catalog = new Catalog(MODULES, '/none', store, undefined, m => m.name === 'nginx' || looks ? `${m.name} is running` : ''), folder = join(temp, `${name}-logs`), engine = new Engine(catalog.modules, store, () => [], mode), file = join(temp, name), key = addKey(file, 'page', right), api = new Api(engine, store, new Keys(file), port, name, false)
+  mkdirSync(folder); catalog.modules.find(m => m.name === 'nginx')!.sources = [{ type: 'file', paths: [join(folder, '*access*.log')] }]
   const inDocker = name === 'web-2'
   api.sources = { states: () => inDocker ? [{ module: 'nginx', name: 'container shop-nginx-1', state: 'reading', text: '' }] : [], use: () => {}, get containers() { return inDocker ? [1, 2, 3] : [] }, get docker() { return { state: inDocker ? 'on' : 'off', text: '' } } } as any
-  api.catalog = new Catalog(MODULES, '/none', store, undefined, m => m.name === 'nginx' || looks ? `${m.name} is running` : '')
+  api.catalog = catalog
   api.blocker = new Blocker(engine, store, new Fake(port, '/none'), async () => undefined)
   const abuse = api.abuse = new Abuse(engine, store, api.blocker, () => [], async () => undefined, `http://127.0.0.1:${others.port}`)
   api.names = new Names(store, async () => engine.reload(), async () => ['203.0.113.222'])
   const line = (ip: string, path: string, status = 404, method = 'GET', size = 9) => ({ text: `${ip} - - [${stamp()}] "${method} ${path} HTTP/1.1" ${status} ${size} "-" "-"` })
-  return { suspect: async (ip: string) => { api.publish(engine.take(nginx, [line(ip, '/.env'), line(ip, '/login', 200, 'POST'), line(ip, '/account', 200, 'GET', 900)], Date.now())); await engine.people.tidy(Date.now(), async () => undefined, () => false) },
+  const full = (ago: number, ip: string, path: string, status = 200, host = 'shop.example.com', took = '0.040') => `${ip} - - [${stamp(Date.now() - ago)}] "GET ${path} HTTP/1.1" ${status} 90 "-" "-" host="${host}" port=443 time=${took} upstream="-" upstream_status="-" id=x`
+  return { full, log: (...lines: string[]) => writeFileSync(join(folder, 'access.log'), lines.join('\n') + '\n', { flag: 'a' }), take: (...lines: string[]) => api.publish(engine.take(nginx, lines.map(text => ({ text })), Date.now())), suspect: async (ip: string) => { api.publish(engine.take(nginx, [line(ip, '/.env'), line(ip, '/login', 200, 'POST'), line(ip, '/account', 200, 'GET', 900)], Date.now())); await engine.people.tidy(Date.now(), async () => undefined, () => false) },
     api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [${stamp()}] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now(), 'nginx /var/log/nginx/access.log', 'x')), close: () => { abuse.close(); api.blocker!.close(); api.close(); store.close() } }
 }
 const one = server('web-1', 'block', 'write', PORT + 1), two = server('web-2', 'watch', 'read', PORT + 2), three = server('web-3', 'watch', 'write', PORT + 3)
@@ -57,6 +59,10 @@ try {
   const sees = async (text: string, where = 'document.body') => { for (let i = 0; i < 100; i++) { if (await js(`(${where}?.innerText ?? '').includes(${JSON.stringify(text)})`)) return; await Bun.sleep(50) } throw new Error(`"${text}" does not appear. There is: ${(await js('document.body.innerText')).slice(0, 600)}`) }
   const press = (text: string, where = 'document') => js(`(() => { const b = [...${where}.querySelectorAll('button, a, summary')].find(x => x.innerText.trim() === ${JSON.stringify(text)} && x.offsetParent); if (!b) throw new Error('no button ' + ${JSON.stringify(text)}); b.click() })()`)
   const fill = (css: string, text: string) => js(`(() => { const i = document.querySelector(${JSON.stringify(css)}); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+  const choose = (label: string, value: string) => js(`(() => { const s = document.querySelector('main select[aria-label="${label}"]'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+  /** The first thing of every row, such as its address. */
+  const column = async (css: string) => (await js(`[...document.querySelectorAll('main ol > li')].map(l => l.querySelector(${JSON.stringify(css)})?.innerText.trim() ?? '')`)) as string[]
+  const until = async (what: string, is: () => Promise<boolean>) => { for (let i = 0; i < 100; i++) { if (await is()) return; await Bun.sleep(50) } throw new Error(what) }
   const go = (path: string) => js(`document.querySelector('nav a[href="${path}"]').click()`)
   const size = (width: number, height: number, mobile: boolean, dark = true) => Promise.all([cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile }), cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] })])
   const picture = async (name: string) => { if (!pictures) return; await Bun.sleep(150); writeFileSync(join(pictures, `${++n}-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot')).data, 'base64')) }
@@ -76,12 +82,12 @@ try {
     if (await js('document.querySelector("#text")')) throw new Error('the form is still open')
   })
   await step('attacks on both servers appear while they happen', async () => {
-    await press('Live'); await sees('No attacks yet'); one.see('203.0.113.9', '/.env', '/wp-login.php'); two.see('198.51.100.20', '/.git/config'); await sees('203.0.113.9'); await sees('198.51.100.20'); await sees('web-2'); await sees('Looks for .env files with passwords'); await sees('Tries to download the source code'); await sees('Also: Asks for a page that does not exist'); await wide('Live'); await picture('live')
+    await press('Monitor'); await sees('No attacks yet'); one.see('203.0.113.9', '/.env', '/wp-login.php'); two.see('198.51.100.20', '/.git/config'); await sees('203.0.113.9'); await sees('198.51.100.20'); await sees('web-2'); await sees('Looks for .env files with passwords'); await sees('Tries to download the source code'); await sees('Also: Asks for a page that does not exist'); await wide('Monitor'); await picture('live')
   })
   await step('texts from an attacker stay text', async () => { one.see('203.0.113.66', '/<img/src=x/onerror=window.hacked=1>/.env'); await sees('onerror='); if (await js('window.hacked || document.querySelector("main img")')) throw new Error('the page ran it') })
   await step('pausing holds the list', async () => { await press('Pause'); one.see('203.0.113.77', '/.env'); await sees('1 new'); if (await js('document.body.innerText.includes("203.0.113.77")')) throw new Error('it did not wait'); await js(`[...document.querySelectorAll('button')].find(b => b.innerText.startsWith('Continue')).click()`); await sees('203.0.113.77') })
   await step('blocking: only where it is possible, and the answer is shown', async () => {
-    await js(`[...document.querySelectorAll('li')].find(l => l.innerText.includes('203.0.113.9')).querySelector('button.col-start-2').click()`); await sees('this key only reads', open); await picture('block'); await press('Block', open); await sees('web-1: blocked', open); await press('Close', open)
+    await js(`[...document.querySelectorAll('li')].find(l => l.innerText.includes('203.0.113.9')).querySelector('[data-block]').click()`); await sees('this key only reads', open); await picture('block'); await press('Block', open); await sees('web-1: blocked', open); await press('Close', open)
     await press('Blocked'); await sees('203.0.113.9'); await wide('Blocked'); await picture('blocked'); await press('Unblock'); await sees('Nobody is blocked now'); await press('All decisions'); await sees('unblocked')
   })
   await step('suspects: shown with a number, and gone once they are checked', async () => {
@@ -91,14 +97,33 @@ try {
     for (const n of [1, 2, 3, 4, 5]) one.see(`198.51.100.${n}`, '/.env'); await go('/blocked'); await press('Networks'); await sees('198.51.100.0/24'); await sees('together'); await wide('Networks'); await picture('networks'); await press('Stop watching'); await sees('No network is watched')
   })
   await step('live: who is blocked, and everything by address', async () => {
-    await go('/'); await sees('blocked'); await press('By address'); await sees('1×'); await wide('By address'); await picture('by-address'); await press('One by one')
+    await go('/'); await sees('blocked'); await choose('Group', 'ip'); await sees('1×'); await wide('By address'); await picture('by-address'); await choose('Group', '')
+  })
+  await step('monitor: what passed, sorted by any column; missing pages, counted; and the chart', async () => {
+    one.log(one.full(50 * 60000, '203.0.113.150', '/cart', 200, 'shop.example.com', '2.500'), one.full(40 * 60000, '203.0.113.9', '/about?token=hunter2', 200, 'blog.example.com'), one.full(30 * 60000, '203.0.113.151', '/old-page', 404), one.full(20 * 60000, '203.0.113.152', '/old-page', 404), one.full(10 * 60000, '203.0.113.153', '/.env', 404), one.full(60000, '203.0.113.20', '/news'))
+    await choose('Which requests', 'passed'); await sees('/news'); if (await js('document.body.innerText.includes("/cart")')) throw new Error('live means the last 15 minutes'); one.log(one.full(0, '203.0.113.21', '/just-now')); for (let i = 0; i < 9 && !await js('document.body.innerText.includes("/just-now")'); i++) await Bun.sleep(1000); await sees('/just-now')
+    await press('1 hour'); await sees('/cart'); await sees('4 requests'); await sees('2.5 s'); await sees('to its containers'); if (await js('document.body.innerHTML.includes("hunter2")')) throw new Error('a secret is on the page')
+    await wide('Passed'); await picture('passed'); const ips = (...want: string[]) => until(`not in the order ${want}`, async () => (await column('a')).join() === want.map(n => `203.0.113.${n}`).join())
+    await ips('21', '20', '9', '150'); await js(`[...document.querySelectorAll('app-sort button')].find(b => b.innerText.startsWith('Address')).click()`); await ips('9', '20', '21', '150'); await js(`[...document.querySelectorAll('app-sort button')].find(b => b.innerText.startsWith('Address')).click()`); await ips('150', '21', '20', '9')
+    await js(`[...document.querySelectorAll('app-sort button')].find(b => b.innerText.startsWith('Took')).click()`); await until('the slowest is not first', async () => (await column('a'))[0] === '203.0.113.150')
+    await choose('Which requests', 'missing'); await choose('Group', 'path'); await sees('/old-page'); await sees('2×'); await sees('2 visitors'); if (await js('document.body.innerText.includes(".env")')) throw new Error('a known attack is not a missing page'); await wide('Missing'); await picture('missing')
+    await press('Show'); await sees('203.0.113.151'); await js(`document.querySelector('[aria-label="Remove /old-page"]').click()`)
+    await choose('Which requests', 'all'); await fill('main input[type=search]', 'blog'); await sees('/about'); await until('the search does not narrow it', async () => (await column('a')).length === 1); await fill('main input[type=search]', ''); await choose('Which requests', 'attacks'); await press('24 hours'); await sees('Looks for .env files with passwords'); await picture('history')
+    await size(1280, 800, false); await wide('History'); await picture('history-wide'); await choose('Group', 'rule'); await sees('1 visitor'); await wide('By rule'); await picture('by-rule-wide'); await choose('Group', ''); await size(390, 844, true); await press('Live')
+  })
+  await step('not an attack: the rule is turned off for one website, and the visitor is let in again', async () => {
+    one.take(one.full(0, '203.0.113.88', '/.git/config', 404)); await sees('203.0.113.88'); const row = `[...document.querySelectorAll('main li')].find(l => l.innerText.includes('203.0.113.88'))`
+    await js(`${row}.querySelector('[data-block]').click()`); await js(`(() => { const s = document.querySelector('dialog[open] select'); s.value = '0' })()`); await press('Block', open); await sees('web-1: blocked', open); await press('Close', open); await sees('blocked', row)
+    await go('/blocked'); await press('Now'); await sees('forever'); await picture('forever'); await go('/'); await sees('blocked', row)
+    await js(`[...${row}.querySelectorAll('button')].find(b => b.innerText.includes('Not an attack')).click()`); await sees('shop.example.com', open); await js(`[...document.querySelectorAll('dialog[open] input')].forEach(i => { if (!i.checked) i.click() })`); await picture('not-an-attack'); await press('Turn off there', open); await sees('Turned off for shop.example.com. 203.0.113.88 is unblocked.', open); await press('Close', open)
+    one.take(one.full(0, '203.0.113.89', '/.git/config', 404), one.full(0, '203.0.113.90', '/.git/config', 404, 'blog.example.com')); await sees('203.0.113.90'); if (await js('document.body.innerText.includes("203.0.113.89")')) throw new Error('the rule still counts there')
   })
   await step('one address: what every server knows, and what others say', async () => {
     await press('198.51.100.2'); await sees('Look up an address'); await sees('Looks for .env files with passwords'); await sees('together'); await sees('web-2'); await press('Ask AbuseIPDB'); await sees('no AbuseIPDB key'); await wide('Look up'); await picture('address')
     await press('Unblock'); await sees('Unblocked.'); await fill('input[aria-label="Address"]', '203.0.113.99'); await press('Look up', 'document.querySelector("main")'); await sees('Nothing suspicious in the history')
   })
   await step('full access changes a rule and the allowed list; read access shows no buttons', async () => {
-    await press('Servers'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-1')).click()`); await sees('in 24 hours'); await wide('Rules'); await picture('rules')
+    await press('Servers'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-1')).click()`); await sees('in 24 hours'); await sees('Turned off for one website'); await wide('Rules'); await js(`document.querySelector('main section').scrollIntoView()`); await picture('rules'); while (await js(`[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Turn on again')`)) { await press('Turn on again'); await Bun.sleep(200) } await sees('again.')
     await js(`(() => { const s = document.querySelector('main select'); s.value = 'off'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`); await sees('is changed.')
     looks = true; await press('Modules'); await sees('ssh is running'); await sees('suggested'); await sees('lazysec-worker docker on'); await wide('Modules'); await picture('modules'); await press('Turn on'); await sees('It reads what happens from now on'); await js(`[...document.querySelectorAll('main li')].find(l => l.innerText.includes('ssh')).querySelector('button').click()`); await sees('remembers who logged in', open); await press('Turn off', open); await sees('ssh is off.')
     await press('Limits'); await sees('seconds'); await wide('Limits'); await js(`(() => { const l = [...document.querySelectorAll('main li')].find(l => l.innerText.includes('web-attacks\\n') || l.innerText.trim().split('\\n').includes('web-attacks')); l.querySelector('input[aria-label="How many"]').value = 1; [...l.querySelectorAll('button')].find(b => b.innerText.trim() === 'Try').click() })()`); await sees('Compared with now'); await sees('normal answers'); await wide('Preview'); await picture('preview')
@@ -115,7 +140,7 @@ try {
     await fill('#abuse-key', KEY); await wide('One key'); await picture('one-key'); await press('Save'); await sees('saved on web-3, web-1'); await sees('of 500 requests')
     const link = app.workers.get(app.workers.states().find(s => s.name === 'web-3')!.id) as any; link.set({ worker: '0.6.0', can: link.state.can.filter((c: string) => !/abuse/i.test(c)) }); await sees('needs worker 0.7 or newer. This server runs 0.6.0'); await picture('old-worker')
   })
-  await step('it also fits a large screen, and light colours', async () => { await size(1280, 800, false); await press('Live'); await sees('203.0.113.9'); await wide('Live'); await picture('live-wide'); await size(1280, 800, false, false); await press('Servers'); await sees('web-1'); await picture('servers-light') })
+  await step('it also fits a large screen, and light colours', async () => { await size(1280, 800, false); await press('Monitor'); await sees('203.0.113.9'); await wide('Monitor'); await picture('live-wide'); await size(1280, 800, false, false); await press('Servers'); await sees('web-1'); await picture('servers-light') })
   await step('a reload keeps the session; locking ends it, and the password brings everything back', async () => {
     await cdp('Page.reload'); await sees('web-1'); await press('Lock'); await sees('Lock lazysec?'); await press('Lock', open); await sees('Unlock'); await fill('#password', 'not the password'); await press('Unlock'); await sees('not right'); await fill('#password', PASSWORD); await press('Unlock'); await sees('web-1')
   })

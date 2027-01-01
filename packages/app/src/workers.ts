@@ -1,5 +1,5 @@
 /** Connections to the workers. Keeps the newest events of all servers and comes back after every break. */
-import { API, type Abuse, type Decision, type Event, type Hello, type Lookup, type Preview, type Score, type Suspect } from '@lazysec/api'
+import { API, type Abuse, type Decision, type Event, type Hello, type History, type Lookup, type Preview, type Score, type Suspect } from '@lazysec/api'
 import type { News, Seen, State } from './messages.ts'
 import type { Server } from './vault.ts'
 
@@ -42,6 +42,15 @@ export const cleanPreview = (v: unknown): Preview => {
   return { since: number(p.since), events: number(p.events), total: number(p.total), stopped: number(p.stopped), added: number(p.added), gone: number(p.gone), list: list(p.list, 500).map(x => { const f = one(x), change = text(f.change, 10); return { ip: text(f.ip, 50), first: number(f.first), times: number(f.times), stopped: number(f.stopped), passed: number(f.passed), reason: text(f.reason), change: change === 'new' || change === 'gone' ? change : 'same' } }) }
 }
 
+export const cleanHistory = (v: unknown): History => {
+  const h = one(v)
+  return {
+    since: number(h.since), until: number(h.until), from: number(h.from), complete: h.complete === true, unread: number(h.unread), total: number(h.total), chart: list(h.chart, 100).map(number), different: number(h.different), more: h.more === true,
+    list: list(h.list, 1000).map(x => { const r = one(x); return { ...(number(r.id) ? { id: number(r.id) } : {}), at: number(r.at), module: text(r.module, 60), event: text(r.event, 60), ip: text(r.ip, 50), site: text(r.site), named: r.named === true, path: text(r.path), status: text(r.status, 5), method: text(r.method, 20), took: number(r.took), rules: texts(r.rules), text: text(r.text, 500) } }),
+    groups: list(h.groups, 1000).map(x => { const g = one(x); return { key: text(g.key), count: number(g.count), visitors: number(g.visitors), first: number(g.first), last: number(g.last), rules: texts(g.rules, 10), sites: list(g.sites, 10).map(s => text(s)), statuses: texts(g.statuses, 10) } }),
+  }
+}
+
 const one = (v: unknown) => (v ?? {}) as Record<string, unknown>
 /** What one server has to show: each list with exactly these fields. */
 export const CLEAN: Record<string, (v: unknown) => unknown> = {
@@ -51,6 +60,7 @@ export const CLEAN: Record<string, (v: unknown) => unknown> = {
   allowed: v => { const a = one(v); return { id: number(a.id), ip: text(a.ip, 50), name: text(a.name, 80), at: number(a.at), by: text(a.by, 60) } },
   names: v => { const n = one(v); return { id: number(n.id), host: text(n.host, 253), ips: texts(n.ips, 10), looked: number(n.looked), problem: text(n.problem), name: text(n.name, 80), at: number(n.at), by: text(n.by, 60) } },
   ranges: v => { const r = one(v); return { id: number(r.id), net: text(r.net, 50), at: number(r.at), until: number(r.until), reason: text(r.reason) } },
+  exceptions: v => { const x = one(v); return { id: number(x.id), rule: text(x.rule, 60), site: text(x.site), at: number(x.at), by: text(x.by, 60) } },
   suspects: v => cleanSuspect(v),
   decisions: v => cleanDecision(v),
   blocks: v => cleanDecision(v),
@@ -69,11 +79,11 @@ const explain = (e: unknown) => {
 }
 
 /** One request to a worker. Never follows a redirect: the key goes to this address only. */
-export async function ask(s: Pick<Server, 'address' | 'port' | 'key'>, path: string, init: { method?: string; body?: unknown; wait?: number } = {}): Promise<unknown> {
+export async function ask(s: Pick<Server, 'address' | 'port' | 'key'>, path: string, init: { method?: string; body?: unknown; wait?: number; signal?: AbortSignal } = {}): Promise<unknown> {
   let r: Response, body: string
   try {
     r = await fetch(`http://${s.address}:${s.port}${path}`, {
-      method: init.method ?? 'GET', redirect: 'error', signal: AbortSignal.timeout(init.wait ?? 10000), body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      method: init.method ?? 'GET', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(init.wait ?? 10000), ...(init.signal ? [init.signal] : [])]), body: init.body === undefined ? undefined : JSON.stringify(init.body),
       headers: { authorization: `Bearer ${s.key}`, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }) },
     })
     body = await small(r)

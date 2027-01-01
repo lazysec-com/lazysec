@@ -4,7 +4,7 @@ export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 export * from './ip.ts'
 
-export const API = { major: 1, minor: 7 } as const
+export const API = { major: 1, minor: 8 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -69,6 +69,25 @@ export type Abuse = {
 }
 /** Who would have been blocked. change: what the other limits make of it, compared with the ones of now. */
 export type Preview = { since: number; events: number; total: number; stopped: number; added: number; gone: number; list: { ip: string; first: number; times: number; stopped: number; passed: number; reason: string; change: 'same' | 'new' | 'gone' }[] }
+/** When a block that lasts forever ends: the last day of the year 9999. */
+export const FOREVER = Date.UTC(9999, 11, 31)
+/** A rule that is turned off for one website, because it blocked real visitors there. */
+export type Exception = { id: number; rule: string; site: string; at: number; by: string }
+/** attacks: what was recorded, because a rule matched. The others are read from the log files of websites: passed: answered normally, and no attack; without images, scripts and the like.
+ *  missing: pages that do not exist, asked for by something that is not a known attack. errors: the website failed. */
+export const WHICH = ['attacks', 'passed', 'missing', 'errors', 'all'] as const
+export type Which = (typeof WHICH)[number]
+export const GROUPS = ['ip', 'site', 'path', 'rule', 'status'] as const
+export type GroupBy = (typeof GROUPS)[number] | ''
+export const SORTS = ['at', 'ip', 'site', 'path', 'status', 'took', 'key', 'count', 'visitors', 'last'] as const
+export type SortBy = (typeof SORTS)[number]
+/** site: the website, or its log file if the log does not say; named tells which. took: milliseconds, 0 if not known. id: only if it was recorded. */
+export type Request = { id?: number; at: number; module: string; event: string; ip: string; site: string; named: boolean; path: string; status: string; method: string; took: number; rules: string[]; text: string }
+/** visitors: counted up to 1000. */
+export type Group = { key: string; count: number; visitors: number; first: number; last: number; rules: string[]; sites: string[]; statuses: string[] }
+/** from: how far back there is something to read. complete: false if it took too long, then only the time after `from` is complete. unread: log files without permission or damaged.
+ *  different: how many groups there are. more: there were too many groups, and the rarest are left out. */
+export type History = { since: number; until: number; from: number; complete: boolean; unread: number; total: number; chart: number[]; list: Request[]; groups: Group[]; different: number; more: boolean }
 export type Change = { id: number; at: number; by: string; what: string }
 
 const text: Schema = { type: 'string' }, number: Schema = { type: 'integer' }
@@ -118,6 +137,7 @@ export const ROUTES = {
     method: 'POST', path: '/v1/blocks', right: 'block', summary: 'Block an address on every port. For IPv6, its whole /64',
     body: { type: 'object', required: ['ip'], properties: {
       ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}$' }, hours: { type: 'integer', minimum: 1, maximum: 8760, description: '24 if not given' }, reason: { type: 'string', maxLength: 200 },
+      forever: { type: 'boolean', description: 'Until somebody unblocks it' },
       force: { type: 'boolean', description: 'Also if it logged in over SSH lately or belongs to Cloudflare' },
     } },
   },
@@ -170,6 +190,24 @@ export const ROUTES = {
   },
   retract: { method: 'DELETE', path: '/v1/reports/{ip}', right: 'write', summary: 'Delete your reports about an address at AbuseIPDB', parameters: [ADDRESS] },
   update: { method: 'POST', path: '/v1/update', right: 'write', summary: 'Look for a newer signed version now, and install it. See "updates" in /v1/status for the result' },
+  history: {
+    method: 'GET', path: '/v1/history', right: 'read', summary: 'Searches what happened: recorded events, or all requests in the log files. Reads at most 20 seconds',
+    parameters: ([
+      ['since', { type: 'integer' }, 'From when, in milliseconds. 24 hours ago if not given'], ['until', { type: 'integer' }, 'Now if not given'],
+      ['which', { type: 'string', enum: WHICH }, 'attacks if not given: what was recorded. passed, missing, errors and all are read from the log files'],
+      ['group', { type: 'string', enum: GROUPS }, 'Count by this instead of a list'], ['sort', { type: 'string', enum: SORTS }, 'at, or count for groups, if not given'], ['order', { type: 'string', enum: ['up', 'down'] }, 'down if not given'],
+      ['bars', { type: 'integer', minimum: 1, maximum: 100 }, 'Into how many parts the chart divides the time, 60 if not given'], ['limit', { type: 'integer', minimum: 1, maximum: 1000 }, 'How many, 200 if not given'],
+      ['ip', { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' }, 'Only this address'], ['site', { type: 'string', maxLength: 300 }, 'Only this website'], ['path', { type: 'string', maxLength: 300 }, 'Only this page'],
+      ['rule', { type: 'string', pattern: '^[a-z0-9-]{1,60}$' }, 'Only this rule'], ['status', { type: 'string', pattern: '^[0-9]{3}$' }, 'Only this answer'], ['find', { type: 'string', maxLength: 200 }, 'Words that must all appear'],
+    ] as [string, Schema, string][]).map(([name, schema, description]) => ({ name, in: 'query', schema, description })),
+    answer: { type: 'object', properties: {}, additionalProperties: true },
+  },
+  exceptions: { method: 'GET', path: '/v1/exceptions', right: 'read', summary: 'Rules that are turned off for one website', answer: list(object({ id: number, rule: text, site: text, at: number, by: text })) },
+  except: {
+    method: 'POST', path: '/v1/exceptions', right: 'write', summary: 'Turn a rule off for one website. Needs the website in the log',
+    body: { type: 'object', required: ['rule', 'site'], properties: { rule: { type: 'string', pattern: '^[a-z0-9-]{1,60}$' }, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$', description: 'For example www.example.com' } } },
+  },
+  endException: { method: 'DELETE', path: '/v1/exceptions/{id}', right: 'write', summary: 'The rule counts there again', parameters: [NUMBER] },
   changes: { method: 'GET', path: '/v1/changes', right: 'read', summary: 'What was changed, and with which key', answer: list(object({ id: number, at: number, by: text, what: text })) },
   openapi: { method: 'GET', path: '/v1/openapi.json', right: 'read', summary: 'This description', answer: { type: 'object', properties: {}, additionalProperties: true } },
 } as const satisfies Record<string, Route>

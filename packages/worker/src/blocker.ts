@@ -1,6 +1,6 @@
 /** Carries out what the engine decided, and undoes it where needed. The database says who is blocked; the firewall follows. */
 import { promises as dns } from 'node:dns'
-import type { Decision } from '@lazysec/api'
+import { FOREVER, type Decision } from '@lazysec/api'
 import { SEARCH_ENGINE, type Engine } from './engine.ts'
 import type { Firewall } from './firewall.ts'
 import { address, network, overlap, range, type Net } from './ip.ts'
@@ -64,13 +64,13 @@ export class Blocker {
     this.store.endDecision(d.id, 'spared', `${SEARCH_ENGINE}${name}`, d.until)
     if (d.state === 'blocked') await this.firewall.remove(d.ip)
   }
-  async block(ip: string, hours: number, reason: string, by: string) {
-    const now = Date.now(), until = now + hours * 3600000
+  async block(ip: string, hours: number, reason: string, by: string, forever = false) {
+    const now = Date.now(), until = forever ? FOREVER : now + hours * 3600000
     this.store.together(() => {
       for (const b of this.store.blocks(now)) if (b.ip === ip) this.store.endDecision(b.id, 'blocked', b.why, now)
       this.store.addDecision({ ip, at: now, until, rule: 'by-hand', reason: reason || 'Blocked by hand', state: 'blocked', why: `by ${by}` })
     })
-    return this.firewall.add({ ip, seconds: hours * 3600 })
+    return this.firewall.add({ ip, seconds: (until - now) / 1000 })
   }
   async unblock(nets: Net[], why: string) {
     const ips = undo(this.store, nets, why, Date.now())

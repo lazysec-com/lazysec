@@ -8,24 +8,27 @@ import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
 import { get, send, type Abuse, type Answer, type Found, type Preview, type Score } from './api.ts'
 import { Block } from './block.ts'
+import { Chosen } from './monitor.ts'
+import { FOREVER, Sort, sorted, type Columns, type Order } from './parts.ts'
 import { say, Servers, Suspected } from './stores.ts'
 
 export const LEVELS = { check: 'Check now', look: 'Look', wrong: 'Wrong block?' } as const
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, RouterLink, Block],
+  imports: [DatePipe, HlmButton, HlmBadge, RouterLink, Block, Sort],
   template: `
     <header class="mb-1 flex items-center gap-2"><h1 class="mr-auto text-lg font-semibold">Suspects</h1><button hlmBtn variant="outline" [disabled]="store.loading()" (click)="store.load()">Refresh</button></header>
     <p class="mb-4 text-sm text-muted-foreground">They attacked a website, and then got normal answers from it. Nobody is blocked for this alone.</p>
     @for (t of problems(); track t) { <p role="alert" class="mb-3 text-sm text-destructive">{{ t }}</p> }
     @if (!list().length) { <p class="rounded-xl border border-dashed p-8 text-center text-muted-foreground">{{ store.loading() ? 'Loading…' : 'Nobody to check. The home page, images and scripts do not count, because everybody gets those.' }}</p> }
+    @if (list().length) { <app-sort [columns]="COLUMNS" [(order)]="order" /> }
     <ol class="divide-y rounded-xl border bg-card empty:hidden">
       @for (s of list(); track s.server + s.ip) {
         <li class="grid gap-x-3 gap-y-2 px-3 py-3 text-sm sm:grid-cols-[1fr_auto] sm:items-center">
           <div class="min-w-0">
             <p class="flex flex-wrap items-center gap-2"><span hlmBadge [variant]="s.level === 'check' ? 'destructive' : 'secondary'">{{ LEVELS[s.level] }}</span><a class="font-mono break-all hover:underline" [routerLink]="['/address', s.ip]">{{ s.ip }}</a>@if (s.blocked) { <span hlmBadge variant="outline">blocked</span> }</p>
             <p class="mt-1 break-words">{{ s.text }}</p>
-            <p class="mt-0.5 text-xs break-words text-muted-foreground">{{ servers.names().get(s.server) }} · last {{ s.last | date: 'MMM d, HH:mm' }} · {{ s.attacks }} attack{{ s.attacks === 1 ? '' : 's' }}: {{ s.rules.join(', ') }}</p>
+            <p class="mt-0.5 text-xs break-words text-muted-foreground">{{ servers.names().get(s.server) }} · last {{ s.last | date: 'MMM d, HH:mm' }} · {{ s.passed }} normal answer{{ s.passed === 1 ? '' : 's' }} · {{ s.attacks }} attack{{ s.attacks === 1 ? '' : 's' }}: {{ s.rules.join(', ') }}</p>
           </div>
           <div class="flex gap-2">
             @if (servers.can(s.server, 'checked')) { <button hlmBtn variant="outline" size="sm" title="It comes back only if it does something new" (click)="store.checked(s.server, s.ip)">Checked</button> }
@@ -38,20 +41,21 @@ export const LEVELS = { check: 'Check now', look: 'Look', wrong: 'Wrong block?' 
 })
 export class Suspects {
   protected store = inject(Suspected); protected servers = inject(Servers); protected LEVELS = LEVELS; protected block = viewChild.required(Block)
-  private ORDER = ['check', 'look', 'wrong']
-  protected list = computed(() => this.store.lists().flatMap(l => l.list.map(s => ({ ...s, server: l.server }))).sort((a, b) => Number(a.blocked) - Number(b.blocked) || this.ORDER.indexOf(a.level) - this.ORDER.indexOf(b.level) || b.last - a.last))
+  private ORDER = ['wrong', 'look', 'check']; protected order = signal<Order>({ by: 'level', down: true })
+  protected COLUMNS: Columns = [[['level', 'How serious'], ['ip', 'Address'], ['attacks', 'Attacks'], ['passed', 'Normal answers'], ['server', 'Server'], ['last', 'Last']]]
+  protected list = computed(() => sorted(this.store.lists().flatMap(l => l.list.map(s => ({ ...s, server: l.server }))).sort((a, b) => b.last - a.last), (s, by) => by === 'level' ? this.ORDER.indexOf(s.level) + (s.blocked ? 0 : 10) : by === 'server' ? this.servers.names().get(s.server) : s[by as 'last'], this.order()))
   protected problems = computed(() => [this.store.text(), ...this.store.lists().filter(l => l.text).map(l => `${this.servers.names().get(l.server)}: ${l.text}`)].filter(Boolean))
   constructor() { void this.store.load() }
 }
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, Block],
+  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, Block],
   template: `
     <h1 class="mb-3 text-lg font-semibold">Look up an address</h1>
     <form class="mb-4 flex gap-2" (submit)="$event.preventDefault(); go(wanted.value)"><input hlmInput #wanted class="!w-full font-mono sm:!w-72" aria-label="Address" placeholder="203.0.113.9" autocomplete="off" autocapitalize="off" spellcheck="false" [value]="ip() ?? ''"><button hlmBtn type="submit">Look up</button></form>
     @if (note()) { <p role="status" class="mb-3 text-sm text-good">{{ note() }}</p> }
     @if (problem()) { <p role="alert" class="mb-3 text-sm text-destructive">{{ problem() }}</p> }
-    @if (ip() && list().length) { <div class="mb-4 flex flex-wrap gap-2"><button hlmBtn variant="destructive" (click)="block().ask(bare())">Block {{ bare() }}</button><button hlmBtn variant="outline" (click)="load()">Refresh</button></div> }
+    @if (ip() && list().length) { <div class="mb-4 flex flex-wrap gap-2"><button hlmBtn variant="destructive" (click)="block().ask(bare())">Block {{ bare() }}</button><button hlmBtn variant="outline" (click)="chosen.of(bare())" routerLink="/">Show its requests</button><button hlmBtn variant="outline" (click)="load()">Refresh</button></div> }
     <ul class="grid gap-3">
       @for (r of list(); track r.server) {
         <li class="rounded-xl border bg-card px-4 py-3 text-sm">
@@ -59,7 +63,7 @@ export class Suspects {
             @if (r.found; as f) { <span hlmBadge [variant]="f.state === 'blocked' || f.state === 'listed' ? 'destructive' : 'secondary'">{{ STATES[f.state] }}</span>@if (f.score !== null) { <span hlmBadge variant="outline">AbuseIPDB {{ f.score }}%</span> } }</p>
           @if (r.text) { <p class="mt-1 text-destructive">{{ r.text }}</p> }
           @if (r.found; as f) {
-            @if (f.text) { <p class="mt-1 break-words">{{ f.text }}@if (f.until) { <span class="text-muted-foreground"> · until {{ f.until | date: 'MMM d, HH:mm' }}</span> }</p> }
+            @if (f.text) { <p class="mt-1 break-words">{{ f.text }}@if (f.until) { <span class="text-muted-foreground"> · {{ f.until >= FOREVER ? 'forever' : 'until ' + (f.until | date: 'MMM d, HH:mm') }}</span> }</p> }
             @if (f.careful) { <p class="mt-1 text-accent">{{ f.careful }}</p> }
             @if (f.range) { <p class="mt-1">Its network is watched: {{ f.range }}. One attack blocks it.</p> }
             @if (f.suspect; as s) { <p class="mt-1"><b class="font-medium">Suspect, {{ LEVELS[s.level].toLowerCase() }}:</b> {{ s.text }}</p> }
@@ -83,7 +87,7 @@ export class Suspects {
     <app-block (done)="load()" />`,
 })
 export class Address {
-  readonly ip = input<string>(); private router = inject(Router); protected servers = inject(Servers); protected block = viewChild.required(Block); protected LEVELS = LEVELS
+  protected chosen = inject(Chosen); protected FOREVER = FOREVER; readonly ip = input<string>(); private router = inject(Router); protected servers = inject(Servers); protected block = viewChild.required(Block); protected LEVELS = LEVELS
   protected STATES = { blocked: 'blocked', listed: 'blocked by the AbuseIPDB list', allowed: 'never blocked', '': 'not blocked' } as const
   protected list = signal<Found[]>([]); protected scores = signal<Record<string, Score>>({}); protected problem = signal(''); protected note = signal(''); protected busy = signal(false); protected loaded = signal(false)
   protected bare = computed(() => (this.ip() ?? '').split('/')[0]!)

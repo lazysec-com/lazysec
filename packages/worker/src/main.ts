@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { HOST_NAME, PORT, writeInvite, type Right } from '@lazysec/api'
+import { FOREVER, HOST_NAME, PORT, writeInvite, type Right } from '@lazysec/api'
 import { Abuse } from './abuse.ts'
 import { Blocker, crawler, undo } from './blocker.ts'
 import { Catalog } from './catalog.ts'
@@ -17,6 +17,7 @@ import { loadAll, toml } from './modules.ts'
 import type { Setting } from './release.ts'
 import { testModules } from './samples.ts'
 import { Api, ownAddresses, tailscaleAddress } from './server.ts'
+import { describe, lookup } from './lookup.ts'
 import { nginxLog } from './nginx-log.ts'
 import { addModule, askUpdate, dockerOff, dockerOn, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
 import { findFiles, Sources } from './sources.ts'
@@ -30,6 +31,7 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker key list
   lazysec-worker key remove NAME              stops working at once
   lazysec-worker blocks                       who is blocked now
+  lazysec-worker check IP                     what is known about an address, here and at AbuseIPDB
   lazysec-worker unblock IP|--all             let an address, or everybody, in again
   lazysec-worker allow IP NAME                never block an address or network, and unblock it
   lazysec-worker allow HOST NAME              the same for a host name whose address changes, such as home.example.com
@@ -169,8 +171,21 @@ async function main(args: string[]): Promise<number> {
       throw new Error('Usage: lazysec-worker key add NAME --read|--block|--write, key list, or key remove NAME')
     case 'blocks': {
       const store = openStore(folders.data), now = Date.now(), list = store.blocks(now)
-      for (const b of list) console.log(`${b.ip.padEnd(24)} ${String(Math.ceil((b.until - now) / 3600000)).padStart(4)} h left  ${b.reason}${b.rule === 'by-hand' ? ` (${b.why})` : ''}`)
+      for (const b of list) console.log(`${b.ip.padEnd(24)} ${b.until >= FOREVER ? '   forever ' : `${String(Math.ceil((b.until - now) / 3600000)).padStart(4)} h left `} ${b.reason}${b.rule === 'by-hand' ? ` (${b.why})` : ''}`)
       console.log(list.length ? `${list.length} blocked` : 'Nobody is blocked'); store.close()
+      return 0
+    }
+    case 'check': {
+      const ip = second ? address(second.split('/')[0]!) : undefined
+      if (!ip) throw new Error('Usage: lazysec-worker check IP')
+      // Rules only give their words here, so modules that are off count too.
+      const store = openStore(folders.data, true), engine = new Engine(new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules).modules, store, ownAddresses), blocker = new Blocker(engine, store, new Firewall(0, '/none'), undefined, true), abuse = new Abuse(engine, store, blocker, ownAddresses, crawler)
+      try {
+        for (const l of describe(lookup(engine, abuse, ip, Date.now()), Date.now())) console.log(l)
+        const s = await abuse.look(ip)
+        if (typeof s === 'string') console.log(`\nAbuseIPDB: ${s}`)
+        else console.log(`\nAbuseIPDB: ${s.score}%, ${s.reports} reports in 90 days by ${s.people} people${s.last ? `, last ${s.last.slice(0, 10)}` : ''}\n  ${[s.use, s.provider, s.domain, s.country, s.tor ? 'Tor' : ''].filter(Boolean).join(', ') || 'nothing else is known'}`)
+      } finally { abuse.close(); blocker.close(); store.close() }
       return 0
     }
     case 'unblock': {

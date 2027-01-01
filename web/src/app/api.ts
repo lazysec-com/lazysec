@@ -1,12 +1,13 @@
 /** Everything the page asks from lazysec on this computer. */
-import type { Abuse, Allowed, AllowedName, Change, Decision, Event, Limit, Lookup, ModuleInfo, Preview, Range, Rule, Score, Suspect } from '../../../packages/api/src/index.ts'
+import type { Abuse, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, Lookup, ModuleInfo, Preview, Range, Rule, Score, Suspect } from '../../../packages/api/src/index.ts'
 import type { News, Seen, State } from '../../../packages/app/src/messages.ts'
-export type { Abuse, Allowed, AllowedName, Change, Decision, Event, Limit, ModuleInfo, News, Preview, Range, Rule, Score, Seen, State, Suspect }
+export type { Abuse, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, ModuleInfo, News, Preview, Range, Rule, Score, Seen, State, Suspect }
 
 export type Start = { new: boolean; here: boolean; session: boolean; locked: boolean; shortest: number; page: string }
 export type Answer = { server: string; ok: boolean; text: string }
 export type Each<T> = { server: string; text: string; list: T[] }[]
 export type Lists = Each<Decision>
+export type Part = { server: string; text: string; found: History | null }
 export type Found = { server: string; text: string; found: Lookup | null }
 export class Refused extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -24,7 +25,7 @@ const request = async (path: string, method: string, body?: unknown, signal?: Ab
   return r
 }
 export const get = async <T>(path: string) => (await request(path, 'GET')).json() as Promise<T>
-export const send = async <T = unknown>(path: string, body: unknown = {}, method = 'POST') => (await request(path, method, body)).json() as Promise<T>
+export const send = async <T = unknown>(path: string, body: unknown = {}, method = 'POST', signal?: AbortSignal) => (await request(path, method, body, signal)).json() as Promise<T>
 
 /** One JSON value per line, until the connection ends. */
 export async function live(tell: (n: News | { type: 'start'; page: string; servers: State[]; events: Seen[] } | { type: 'alive' }) => void, signal: AbortSignal) {

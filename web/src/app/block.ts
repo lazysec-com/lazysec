@@ -17,7 +17,7 @@ import { Blocks, say, Servers } from './stores.ts'
       } @else {
         <div class="mt-4 grid gap-4 text-sm">
           <label class="flex items-center justify-between gap-3">For
-            <select #time><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
+            <select #time><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="720">30 days</option><option value="0">Forever</option></select></label>
           <fieldset class="grid gap-1"><legend class="mb-1 text-muted-foreground">On these servers</legend>
             @for (s of servers.sorted(); track s.id) {
               <label class="flex items-center gap-2 py-1" [class.opacity-60]="!able(s.id)">
@@ -39,12 +39,12 @@ export class Block {
   protected ip = signal(''); protected chosen = signal(new Set<string>()); protected busy = signal(false); protected text = signal(''); protected answers = signal<Answer[] | undefined>(undefined)
   readonly done = output<void>()
   private box = viewChild.required<ElementRef<HTMLDialogElement>>('box')
-  ask(ip: string) { this.ip.set(ip); this.text.set(''); this.answers.set(undefined); this.chosen.set(new Set(this.servers.list().filter(s => this.able(s.id)).map(s => s.id))); this.box().nativeElement.showModal() }
+  ask(cidr: string) { const ip = cidr.split('/')[0]!; this.ip.set(ip); this.text.set(''); this.answers.set(undefined); this.chosen.set(new Set(this.servers.list().filter(s => this.able(s.id)).map(s => s.id))); this.box().nativeElement.showModal() }
   protected why(id: string) { const s = this.servers.list().find(x => x.id === id)!; return s.state !== 'online' ? 'offline' : !s.can.includes('block') ? 'this key only reads' : s.mode !== 'block' ? 'only watches' : '' }
   protected able(id: string) { return !this.why(id) }
   protected flip(id: string) { const c = new Set(this.chosen()); if (!c.delete(id)) c.add(id); this.chosen.set(c) }
   protected async go(hours: string) {
     this.busy.set(true); this.text.set('')
-    try { this.answers.set(await this.blocks.block(this.ip(), Number(hours), 'by hand', [...this.chosen()])); this.done.emit() } catch (e) { this.text.set(say(e)) } finally { this.busy.set(false) }
+    try { this.answers.set(await this.blocks.block(this.ip(), Number(hours) || 24, hours === '0', 'by hand', [...this.chosen()])); this.done.emit() } catch (e) { this.text.set(say(e)) } finally { this.busy.set(false) }
   }
 }

@@ -11,7 +11,7 @@ import { Api } from '../../worker/src/server.ts'
 import { Store } from '../../worker/src/store.ts'
 import { App, bindProblem, tailscaleAddress } from '../src/server.ts'
 import { Vault } from '../src/vault.ts'
-import { cleanEvent } from '../src/workers.ts'
+import { cleanEvent, cleanHistory } from '../src/workers.ts'
 
 const temp = mkdtempSync(join(tmpdir(), 'lazysec-app-')), file = join(temp, 'data/servers.vault'), web = join(temp, 'web'), keyFile = join(temp, 'keys.json')
 const PORT = 40000 + process.pid % 9000, WORKER = PORT + 9001, BAD = PORT + 9002, PASSWORD = 'correct horse battery'
@@ -110,6 +110,10 @@ describe('servers', () => {
     engine.take(nginx, [{ text: '198.51.100.9 - - [01/Jan/2027:10:00:00 +0000] "GET /wp-login.php HTTP/1.1" 403 9 "-" "-"' }], Date.now())
     worker = startWorker(); await until(() => app.workers.newest().length === 3); expect(app.workers.states()[0]!.state).toBe('online')
   }, 20000)
+  test('a hostile answer to a search is cut and cleaned', () => {
+    const h = cleanHistory({ total: -1, chart: Array(5000).fill('x'), from: 'x', list: [{ ip: 7, path: `a\u202e${'b'.repeat(9000)}`, rules: 'x', extra: 1 }, null], groups: Array(5000).fill({ key: {}, sites: Array(99).fill('s') }) })
+    expect(h).toMatchObject({ total: 0, from: 0, complete: false }); expect(h.chart).toHaveLength(100); expect(h.list[0]!.path).toHaveLength(300); expect(h.list[0]!.path).not.toContain('\u202e'); expect('extra' in h.list[0]!).toBe(false); expect(h.groups).toHaveLength(1000); expect(h.groups[0]!.sites).toHaveLength(10)
+  })
   test('hostile texts are cleaned', () => {
     const e = cleanEvent({ id: -1, at: 'x', ip: {}, text: 'a\u001b[31m\u202eb' + 'c'.repeat(900), rules: [1, 'r'], fields: { path: '\u0007' }, more: 1 })
     expect(e).toMatchObject({ id: 0, at: 0, ip: '', rules: ['', 'r'], fields: { path: ' ' } }); expect(e.text).toHaveLength(500); expect(e.text).not.toMatch(/\p{C}/u); expect('more' in e).toBe(false)
@@ -146,6 +150,13 @@ describe('three levels', () => {
     expect(await json(call(`/api/servers/${id}/preview`, {}))).toMatchObject({ added: 0, gone: 0 }); expect((await call(`/api/servers/${id}/abuse`, { key: 'no key' })).status).toBe(400)
     expect((await call('/api/abuse', { key: 'no key', daily: 5, servers: [id] })).status).toBe(400); expect((await call('/api/abuse', { key: 'a1'.repeat(40), servers: [id] })).status).toBe(400)
     expect(await json(call('/api/abuse', { key: 'a1'.repeat(40), daily: 5, servers: [id] }))).toMatchObject([{ server: id, ok: false, text: expect.stringContaining('may only') }])
+  })
+  test('history: every server answers for itself, older ones say what they need, and values are checked', async () => {
+    attack('/.env', '198.51.100.77'); const ask = (b: object) => json(call('/api/history', { since: Date.now() - 400 * 86400000, until: Date.now() + 1000, ...b })), [a] = await ask({ ip: '198.51.100.77' })
+    expect(a).toMatchObject({ text: '', found: { total: 1, complete: true, list: [{ ip: '198.51.100.77', path: '/.env', named: false }] } }); expect((await ask({ group: 'ip', sort: 'count', find: '100.77' }))[0].found.groups).toMatchObject([{ key: '198.51.100.77', count: 1 }])
+    for (const bad of [{ which: 'secrets' }, { group: 'text' }, { ip: 'x; ls' }, { server: 'web-1' }, { limit: 100000 }, { rule: '../x' }]) expect((await call('/api/history', bad)).status).toBe(400)
+    const link = app.workers.get(app.workers.states()[0]!.id) as any, can = link.state.can; link.state.can = can.filter((c: string) => c !== 'history')
+    expect(await ask({})).toMatchObject([{ found: null, text: 'This needs worker 0.8 or newer' }]); expect(await json(call('/api/block', { ip: '198.51.100.77', hours: 24, forever: true, servers: [link.state.id] }))).toMatchObject([{ ok: false, text: 'Forever needs worker 0.8 or newer' }]); link.state.can = can
   })
   test('read: only looks', async () => {
     await swap(read); expect((await json(call('/api/unblock', { ip: '203.0.113.9', servers: [id()] })))[0].text).toContain('may only read'); expect((await json(call('/api/decisions')))[0].text).toBe('')

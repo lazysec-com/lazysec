@@ -14,6 +14,7 @@ case " $* " in *' docker '*) for try in 1 2 3; do docker pull -q nginx:1.29-alpi
 part() {
   docker run -d --name "$name-$1" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:noexec -v /var/lib/docker -v /var/lib/containerd -v "$PWD:/src:ro" -v "$out:/packages:ro" "$tag" >/dev/null
   docker exec "$name-$1" touch /etc/disposable
+  for _ in $(seq 150); do docker exec "$name-$1" systemctl show-environment >/dev/null 2>&1 && break; sleep .2; done  # systemd answers
   docker exec -e ARCH=$arch "$name-$1" bash "/src/tests/system/$1.sh"
 }
 all=(); for p in "$@"; do part "$p" & all+=($!); done  # each in its own container
