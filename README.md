@@ -120,8 +120,11 @@ bun run test        # parts and API
 bun run modules     # the samples of all modules
 bash tests/system/run.sh debian:12   # the built worker with real systemd, Nginx, SSH, firewall and updates, in containers (needs Docker)
 bash tests/release.sh                # the release script, with a stand-in for GitHub; modules-release.sh does the same for the modules
+./release.sh                         # the owner only: proposes the next version, and publishes it
 bash build-worker.sh                 # dist/: unpack it on a server, then: sudo ./lazysec-worker/lazysec-worker install
 ```
+
+Commits begin with a label, from which `release.sh` proposes the version: `feat:` for something new (0.6.0 → 0.7.0), `fix:` for a repair (0.6.1), and `docs:`, `test:`, `chore:` and so on for the rest (also 0.6.1). `feat!:`, or `BREAKING CHANGE:` in the text, is for what no longer works as before.
 
 ## The interface
 

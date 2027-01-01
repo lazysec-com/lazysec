@@ -12,9 +12,9 @@ echo "$*" >>"$GH/calls"
 case "$1 $2" in
   'auth status') exit 1;; # as with a second, expired account
   'api repos/lazysec-com/lazysec') [ ! -e "$GH/noaccess" ] || { echo 'HTTP 401' >&2; exit 1; }; echo true;;
-  'run list') case "$*" in *check.yml*) cat "$GH/check";; *) echo 7;; esac;;
-  'run watch') ;;
-  'release view') cat "$GH/isdraft";;
+  'run list') case "$*" in *check.yml*databaseId*) echo 5;; *check.yml*) cat "$GH/check";; *) echo 7;; esac;;
+  'run watch') [ "$3" != 7 ] || touch "$GH/made";;
+  'release view') [ -e "$GH/made" ] || exit 1; cat "$GH/isdraft";;
   'release download') while [ $# -gt 0 ]; do case $1 in -p) f=$2;; -D) d=$2;; esac; shift; done; cp "$GH/draft/$f" "$d/";;
   'attestation verify') if [ "$3" = --help ]; then [ -e "$GH/old" ] || echo '--source-digest --signer-workflow'; exit; fi; [ ! -e "$GH/forged" ] && [[ "$*" == *"--source-digest $(cat "$GH/commit")"* ]];;
   'release upload') shift 2; for f in "$@"; do [ ! -f "$f" ] || cp "$f" "$GH/draft/"; done;;
@@ -28,14 +28,14 @@ git init -q -b main; git remote add origin "$W/origin.git"; git add -A; git comm
 refuses() { local want=$1; shift; if "$@" >"$W/out" 2>&1; then echo "should have stopped: $want"; exit 1; fi; grep -q "$want" "$W/out" || { echo "expected: $want"; cat "$W/out"; exit 1; }; }
 refuses 'no signing key' ./release.sh "$V"
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"; echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$W/key.pub")" >install/release-signers
-refuses 'not committed' ./release.sh "$V"; git add -A; git commit -qm key; refuses 'Push first' ./release.sh "$V"; git push -q origin main; git rev-parse HEAD >"$GH/commit"
+refuses 'not committed' ./release.sh "$V"; git add -A; git commit -qm 'chore: key'
 bun=$(command -v bun); plain="$W/bin:/usr/bin:/bin:/usr/sbin:/sbin"; refuses 'newer is missing' env PATH="$plain" ./release.sh "$V"
 mkdir -p "$W/.bun/bin"; printf '#!/bin/bash\necho 1.1.22\n' >"$W/.bun/bin/bun"; chmod +x "$W/.bun/bin/bun"; refuses 'newer is missing' env PATH="$plain" ./release.sh "$V"; rm "$W/.bun/bin/bun"
-ln -s "$bun" "$W/.bun/bin/bun"; refuses 'another version' env PATH="$plain" ./release.sh 99.0.0; rm "$W/.bun/bin/bun"
+ln -s "$bun" "$W/.bun/bin/bun"; refuses 'not a version' env PATH="$plain" ./release.sh 99; refuses 'Nothing was changed' env PATH="$plain" ./release.sh "$V" </dev/null; rm "$W/.bun/bin/bun"
 touch "$GH/noaccess"; refuses 'cannot publish to' ./release.sh "$V"; rm "$GH/noaccess"
-touch "$GH/old"; refuses 'brew upgrade gh' ./release.sh "$V"; rm "$GH/old"; refuses 'another version' ./release.sh 99.0.0; echo failure >"$GH/check"; refuses 'not green' ./release.sh "$V"; echo success >"$GH/check"
-refuses 'New in' bash -c "echo n | ./release.sh $V"; [ -z "$(git tag)" ]
-ok "stops without a key, a push, the right version, green checks or a yes"
+touch "$GH/old"; refuses 'brew upgrade gh' ./release.sh "$V"; rm "$GH/old"; refuses 'Nothing was changed' bash -c "echo n | ./release.sh $V"; [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]
+echo failure >"$GH/check"; refuses 'not green' bash -c "echo y | ./release.sh $V"; echo success >"$GH/check"; git rev-parse HEAD >"$GH/commit"; [ "$(git rev-parse origin/main)" = "$(git rev-parse HEAD)" ]; [ -z "$(git tag)" ]
+ok "stops without a key, a push, a real version, green checks or a yes"
 
 for a in x64 arm64; do echo "package $a" >"$GH/draft/lazysec-worker-linux-$a.tar.gz"; done; bash build-worker.sh --script "$GH/draft"
 touch "$GH/forged"; refuses 'not built by GitHub' bash -c "echo y | ./release.sh $V"; rm "$GH/forged"
@@ -50,5 +50,28 @@ cat >"$W/read.ts" <<'T'
 const { readRelease } = await import(`${process.argv[2]}/packages/worker/src/release.ts`); const r = readRelease(await Bun.file(process.argv[3]!).text()); if (!r.urgent || r.files.size !== 3) process.exit(1)
 T
 bun "$W/read.ts" "$src" "$PWD/release.txt"
-cd "$W/r"; refuses 'published already' ./release.sh "$V"; git commit -q --allow-empty -m next; git push -q origin main; refuses 'for another commit' ./release.sh "$V"
+cd "$W/r"; refuses 'published already' ./release.sh "$V"; refuses 'nothing new since' ./release.sh; git commit -q --allow-empty -m 'fix: x'; refuses 'is not newer than' ./release.sh "$V"
 ok "signs what was built, the worker understands it, and a version is never published twice"
+
+# The proposal. Each case starts from the published version, in a copy. TEXT is what is typed.
+IFS=. read -r a b c <<<"$V"; minor="$a.$((b + 1)).0"; patch="$a.$b.$((c + 1))"; git reset -q --hard "v$V"; git push -qf origin main
+proposes() { # VERSION COMMIT...
+  local want=$1 m; shift; git reset -q --hard "v$V"; for m in "$@"; do git commit -q --allow-empty -m "$m"; done
+  (echo n | ./release.sh >"$W/out" 2>&1) && exit 1; grep -q "Nothing was changed" "$W/out" || { cat "$W/out"; exit 1; }; [ -z "$(git status --porcelain)" ]; git rev-parse -q --verify "v$want" >/dev/null && exit 1
+  printf '%s\n' "$(echo | bash -c '. ./next-version.sh; count_up "$1" "v$1..HEAD" >/dev/null; echo "$next"' _ "$V")" | grep -qx "$want" || { echo "expected $want for: $*"; cat "$W/out"; exit 1; }
+}
+proposes "$patch" 'fix: one' 'docs: two'; proposes "$patch" 'chore(ci): one'; proposes "$minor" 'fix: one' 'feat: two' 'fix: three'; proposes "$minor" 'feat(web): one'; proposes "$minor" 'Nginx: no label'
+if [ "$a" = 0 ]; then big=$minor; else big="$((a + 1)).0.0"; fi; proposes "$big" 'fix!: one'; proposes "$big" $'fix: one\n\nBREAKING CHANGE: two'
+[ "$(bash -c '. ./next-version.sh; git tag v1.9.9; count_up 1.9.9 v1.9.9..HEAD >/dev/null; echo $next; git tag -d v1.9.9 >/dev/null')" = 1.9.9 ]; [ "$(bash -c '. ./next-version.sh; count_up 1.9.9 HEAD~1..HEAD >/dev/null; echo $next')" = 2.0.0 ]
+ok "proposes the version that fits the commits, and a no changes nothing"
+
+git reset -q --hard "v$V"; git commit -q --allow-empty -m 'feat: y'; rm "$GH/made"; echo true >"$GH/isdraft"; bash build-worker.sh --script "$GH/draft"; rm -f "$GH/draft"/release.txt*
+cat >"$W/hook" <<'H'
+#!/bin/bash
+while read -r _ new ref; do [ "$ref" != refs/heads/main ] || echo "$new" >"$GH/commit"; done
+H
+cp "$W/hook" "$W/origin.git/hooks/post-receive"; chmod +x "$W/origin.git/hooks/post-receive"
+printf 'x\n%s\n\ny\n' "$V" | ./release.sh >"$W/out" 2>&1 || { cat "$W/out"; exit 1; }
+grep -q 'not a version' "$W/out"; grep -q "newer than $V" "$W/out"; grep -q "Published $minor" "$W/out"; grep -q "^version $minor$" "$GH/draft/release.txt"; [ "$(git log -1 --format=%s "v$minor")" = "chore: release $minor" ]
+[ "$(cat packages/*/package.json web/package.json bun.lock | grep -c "\"version\": \"$minor\"")" = 7 ]; bun install --frozen-lockfile --ignore-scripts >/dev/null 2>&1; [ -z "$(git status --porcelain)" ]
+ok "Enter accepts it: the version files are changed, committed, pushed, checked, built, signed and published"

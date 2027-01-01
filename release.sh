@@ -1,11 +1,12 @@
 #!/bin/bash
 # Publishes a version. GitHub builds it, this computer signs it: neither can publish an update alone.
 #   ./release.sh key              once: makes the signing key
-#   ./release.sh 0.3.0            publishes version 0.3.0
-#   ./release.sh 0.3.0 --urgent   servers do not wait a day before they install it
+#   ./release.sh                  proposes the next version from the commits, and publishes it if you accept
+#   ./release.sh 0.7.0            publishes this version
+#   ./release.sh --urgent         servers do not wait a day before they install it; also after a version
 # If it stops halfway, run the same command again.
 set -euo pipefail
-cd "$(dirname "$0")"; repo=lazysec-com/lazysec; key=${LAZYSEC_KEY_FILE:-$HOME/.config/lazysec/release-key}
+cd "$(dirname "$0")"; repo=lazysec-com/lazysec; key=${LAZYSEC_KEY_FILE:-$HOME/.config/lazysec/release-key}; . ./next-version.sh
 fail() { echo "STOP: $*" >&2; exit 1; }
 yes() { local a; read -r -p "$1 [y/N] " a; [ "$a" = y ] || [ "$a" = yes ]; }
 
@@ -20,9 +21,8 @@ if [ "${1:-}" = key ]; then
   echo "The public half is in install/release-signers. Commit that file."; exit 0
 fi
 
-version=${1:-}; urgent=no; case "${2:-}" in '') ;; --urgent) urgent=yes;; *) fail "Unknown option $2";; esac
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Which version? For example: ./release.sh 0.3.0"
-tag="v$version"
+version=; urgent=no
+for a in "$@"; do case "$a" in --urgent) urgent=yes;; -*) fail "Unknown option $a";; *) [ -z "$version" ] && is_version "$a" || fail "$a is not a version, such as 0.7.0"; version=$a;; esac; done
 [ -f "$key" ] && [ -s install/release-signers ] || fail "There is no signing key yet: ./release.sh key"
 # Bun is needed near the end: look for it before anything is built. It does not have to be in the PATH.
 . ./find-bun.sh; find_bun || fail "Bun 1.5 or newer is missing. Install it: https://bun.com/docs/installation"
@@ -31,17 +31,34 @@ help=$(gh attestation verify --help 2>&1 || true); [[ "$help" == *--source-diges
 [ "$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null)" = true ] || fail "Your GitHub account cannot publish to $repo. Log in with one that can: gh auth login"
 [ "$(git branch --show-current)" = main ] || fail "You are not on the branch main."
 [ -z "$(git status --porcelain)" ] || fail "There are changes that are not committed."
-git fetch -q --tags origin; commit=$(git rev-parse HEAD)
-[ "$commit" = "$(git rev-parse origin/main)" ] || fail "Push first: GitHub does not have the same commits."
-grep -q "\"version\": \"$version\"" packages/worker/package.json || fail "packages/worker/package.json has another version."
-! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || [ "$(git rev-parse "$tag^{commit}")" = "$commit" ] || fail "$tag exists already, for another commit. Choose a new version."
-[ "$(gh run list -R $repo --workflow check.yml --commit "$commit" --json conclusion --jq '.[0].conclusion')" = success ] || fail "The checks on GitHub are not green for this commit."
-
-if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-  echo "New in $version:"; last=$(git describe --tags --abbrev=0 2>/dev/null || true); git log --format='  %s' ${last:+"$last"..}HEAD | head -30
-  yes "Let GitHub build $version?" || exit 1
-  git tag -a "$tag" -m "$version"
+git fetch -q --tags origin
+git merge-base --is-ancestor origin/main HEAD || fail "GitHub has commits that are not here: git pull"
+has=$(sed -n 's/^.*"version": "\([0-9.]*\)".*$/\1/p' packages/worker/package.json); last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0); last=${last#v}; tagged=no
+if [ "$(git rev-parse -q --verify "refs/tags/v$last^{commit}" || true)" = "$(git rev-parse HEAD)" ]; then
+  tagged=yes
+  [ "${version:-$last}" = "$last" ] || fail "This commit is version $last already."
+  [ "$(gh release view "v$last" -R $repo --json isDraft --jq .isDraft 2>/dev/null || true)" != false ] || fail "$last is published already, and there is nothing new since."
+  version=$last; echo "Continuing with $version."
+else
+  range=HEAD; [ "$last" = 0.0.0 ] || range="v$last..HEAD"
+  count_up "$last" "$range"
+  if newer "$has" "$next"; then next=$has; fi  # raised before, for example by a release that stopped halfway
+  echo; echo "Then: save it in the version files, push to main, and let GitHub check and build it. Nothing is published before you sign it."
+  if [ -z "$version" ]; then choose "$last" || { echo "Nothing was changed."; exit 1; }
+  else newer "$version" "$last" || fail "$version is not newer than $last."; yes "Do this for $version?" || { echo "Nothing was changed."; exit 1; }; fi
 fi
+tag="v$version"
+! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || [ $tagged = yes ] || fail "$tag exists already, for another commit. Choose a new version."
+if [ "$has" != "$version" ]; then
+  files="packages/api/package.json packages/app/package.json packages/worker/package.json web/package.json bun.lock"
+  HAS=$has NOW=$version perl -pi -e 's/"version": "\Q$ENV{HAS}\E"/"version": "$ENV{NOW}"/' $files
+  [ "$(git diff --name-only | wc -l | tr -d ' ')" = 5 ] && [ "$(git diff --numstat bun.lock | cut -f1)" = 3 ] || { git checkout -q -- $files; fail "The version files do not all say $has."; }
+  git commit -qm "chore: release $version" -- $files
+fi
+commit=$(git rev-parse HEAD)
+[ "$commit" = "$(git rev-parse origin/main)" ] || git push -q origin HEAD:main || fail "It could not be pushed. Run the same command again."
+checked $repo "$commit" || exit 1
+[ $tagged = yes ] || git tag -a "$tag" -m "$version"
 git push -q origin "$tag"
 echo "Waiting for GitHub to build it (a few minutes)..."
 run=; for _ in $(seq "${LAZYSEC_TRIES:-60}"); do run=$(gh run list -R $repo --workflow release.yml --commit "$commit" --event push --json databaseId --jq '.[0].databaseId // empty'); [ -z "$run" ] || break; sleep 5; done
