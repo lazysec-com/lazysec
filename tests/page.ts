@@ -23,7 +23,8 @@ class Fake extends Firewall { override add = async () => true; override remove =
 let looks = false // what the servers have besides Nginx
 const server = (name: string, mode: 'block' | 'watch', right: Right, port: number) => {
   const store = new Store(':memory:'), engine = new Engine(all, store, () => [], mode), file = join(temp, name), key = addKey(file, 'page', right), api = new Api(engine, store, new Keys(file), port, name, false)
-  api.sources = { states: () => [], use: () => {}, containers: [], docker: { state: 'off', text: '' } } as any
+  const inDocker = name === 'web-2'
+  api.sources = { states: () => inDocker ? [{ module: 'nginx', name: 'container shop-nginx-1', state: 'reading', text: '' }] : [], use: () => {}, get containers() { return inDocker ? [1, 2, 3] : [] }, get docker() { return { state: inDocker ? 'on' : 'off', text: '' } } } as any
   api.catalog = new Catalog(MODULES, '/none', store, undefined, m => m.name === 'nginx' || looks ? `${m.name} is running` : '')
   api.blocker = new Blocker(engine, store, new Fake(port, '/none'), async () => undefined)
   return { api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [01/Jan/2027:10:00:00 +0000] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now())), close: () => { api.blocker!.close(); api.close(); store.close() } }
@@ -78,6 +79,7 @@ try {
     looks = true; await press('Modules'); await sees('ssh is running'); await sees('suggested'); await sees('lazysec-worker docker on'); await wide('Modules'); await picture('modules'); await press('Turn on'); await sees('It reads what happens from now on'); await js(`[...document.querySelectorAll('main li')].find(l => l.innerText.includes('ssh')).querySelector('button').click()`); await sees('remembers who logged in', open); await press('Turn off', open); await sees('ssh is off.')
     await press('Limits'); await sees('seconds'); await wide('Limits'); await press('Never blocked'); await sees('Nothing here yet'); await fill('input[aria-label="Address or network"]', '203.0.113.0/24'); await fill('input[aria-label="Name"]', 'office'); await press('Never block'); await sees('by page')
     await press('Changes'); await sees('allowed 203.0.113.0/24'); await js('history.back()'); await sees('Read access'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-2')).click()`); await sees('in 24 hours'); if (await js('document.querySelectorAll("main select").length')) throw new Error('a read key shows choices')
+    await press('Modules'); await sees('Reads the logs of shop-nginx-1'); await sees('3 running'); await wide('Docker'); await picture('docker')
   })
   await step('it also fits a large screen, and light colours', async () => { await size(1280, 800, false); await press('Live'); await sees('203.0.113.9'); await wide('Live'); await picture('live-wide'); await size(1280, 800, false, false); await press('Servers'); await sees('web-1'); await picture('servers-light') })
   await step('a reload keeps the session; locking ends it, and the password brings everything back', async () => {

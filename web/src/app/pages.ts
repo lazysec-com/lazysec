@@ -175,6 +175,9 @@ export class ServerList {
       </ul>
       @if (tab() === 'modules' && loaded()) { <p class="mt-3 text-sm text-muted-foreground">{{ modules()[0]?.fixed ? 'This server chooses its modules in config.toml.' : 'A module knows one kind of log and its attacks. If a server gets something new, its module is suggested here, never turned on by itself.' }}</p>
         @if (s.docker === 'off') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p>This server has Docker, but the logs of its containers are not read.</p><p class="mt-1 text-muted-foreground">You can only turn this on there, because it needs more rights:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker docker on</code></div> }
+        @if (s.docker === 'on') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p class="flex items-center gap-2"><b class="font-medium">Docker</b><span hlmBadge variant="secondary">on</span></p>
+          <p class="mt-0.5 break-words">{{ s.read.length ? 'Reads the logs of ' + s.read.join(', ') : 'Reads no container now' }}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ s.containers }} running. The others have no module for their logs yet, or it is turned off.</p></div> }
         @if (s.docker === 'problem') { <p class="mt-3 text-sm text-destructive">The logs of its containers cannot be read now. On the server: journalctl -u lazysec-docker</p> } }
       <dialog #off aria-labelledby="off-title">@if (leaving(); as m) { <h2 id="off-title" class="text-base font-medium">Turn off {{ m.name }}?</h2><p class="mt-2 text-sm text-muted-foreground">Its attacks are no longer seen or blocked on {{ s.name }}. Blocks that run now stay.</p>
         @if (m.protects) { <p class="mt-2 text-sm text-destructive">This module also remembers who logged in, so that you are never blocked by mistake. Without it, add your own address under “Never blocked”.</p> }
