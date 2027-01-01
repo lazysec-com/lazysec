@@ -66,5 +66,5 @@ export class Login {
 })
 export class Root {
   protected session = inject(Session); protected LINKS = [['/', 'Live'], ['/blocked', 'Blocked'], ['/servers', 'Servers']] as const
-  constructor() { void this.session.open() }
+  constructor() { void this.session.open(); this.session.wait() }
 }

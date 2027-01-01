@@ -5,6 +5,10 @@ import { get, live, Refused, send, session, type Answer, type Lists, type Seen, 
 const MOST = 500
 export const say = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong'
 
+/** After an update the open page is an old one: load it again, but never twice for the same build. */
+const own = [...document.querySelectorAll('script[src], link[rel=stylesheet]')].map(e => (e.getAttribute('src') ?? e.getAttribute('href'))!.split('/').pop()!).filter(f => /^(main|styles)-/.test(f)).sort().join(' ')
+const fresh = (page: string) => { try { if (page && page !== own && sessionStorage.getItem('lazysec-page') !== page) { sessionStorage.setItem('lazysec-page', page); location.reload() } } catch {} }
+
 export const Servers = signalStore({ providedIn: 'root' },
   withState({ list: [] as State[] }),
   withComputed(s => ({ names: computed(() => new Map(s.list().map(x => [x.id, x.name]))), sorted: computed(() => s.list().toSorted((a, b) => a.name.localeCompare(b.name))) })),
@@ -41,7 +45,7 @@ export const Session = signalStore({ providedIn: 'root' },
   withMethods((s, servers = inject(Servers), events = inject(Events)) => {
     let stop: AbortController | undefined
     const leave = () => { stop?.abort(); session.set(''); servers.all([]); events.all([]); patchState(s, { in: false, connected: false }) }
-    const look = async () => { try { const start = await get<Start>('/api/state'); patchState(s, { start, text: '' }); return start } catch (e) { patchState(s, { text: say(e) }); return undefined } }
+    const look = async () => { try { const start = await get<Start>('/api/state'); fresh(start.page); patchState(s, { start, text: '' }); return start } catch (e) { patchState(s, { text: say(e) }); return undefined } }
     const follow = async () => {
       stop?.abort(); const mine = stop = new AbortController()
       for (let wait = 500; !mine.signal.aborted; wait = Math.min(wait * 2, 15000)) {
@@ -49,9 +53,10 @@ export const Session = signalStore({ providedIn: 'root' },
         let news: Seen[] = [], planned: ReturnType<typeof setTimeout> | undefined
         try {
           await live(n => {
-            if (n.type === 'start') { servers.all(n.servers); events.all(n.events); patchState(s, { connected: true }); wait = 500 }
+            if (n.type === 'start') { fresh(n.page); servers.all(n.servers); events.all(n.events); patchState(s, { connected: true }); wait = 500 }
             else if (n.type === 'event') { news.push(n.event); planned ??= setTimeout(() => { events.add(news); news = []; planned = undefined }, 200) }
             else if (n.type === 'server') servers.put(n.server)
+            else if (n.type === 'page') fresh(n.page)
             else if (n.type === 'removed') { servers.drop(n.id); events.drop(n.id) }
           }, mine.signal)
         } catch (e) { if (mine.signal.aborted) return; if (e instanceof Refused && e.status === 401) { leave(); await look(); return } } finally { clearTimeout(planned) }
@@ -61,6 +66,8 @@ export const Session = signalStore({ providedIn: 'root' },
       }
     }
     return {
+      /** The login page has no live connection, so it asks now and then. */
+      wait() { setInterval(() => { if (!s.in() && !document.hidden) void look() }, 3000) },
       async open() { const start = await look(); if (start?.session) { patchState(s, { in: true }); void follow() } },
       async enter(password: string) {
         const { token } = await send<{ token: string }>(s.start()?.new ? '/api/setup' : '/api/login', { password })

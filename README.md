@@ -98,6 +98,8 @@ A web page that runs on your own computer and talks to your workers over Tailsca
 ./start.sh                           # opens http://localhost:9120
 ```
 
+`./start.sh --dev` follows changes in the code: the open page reloads itself.
+
 On each server, make a key and paste the text it prints:
 
 ```

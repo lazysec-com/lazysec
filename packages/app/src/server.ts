@@ -1,6 +1,6 @@
 /** Serves the page and answers it. The page never gets the key of a worker. */
 import { randomBytes } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { extname, join, normalize } from 'node:path'
 import { inviteProblem, isTailscale, problem, readInvite, type Invite, type Schema } from '@lazysec/api'
@@ -32,14 +32,15 @@ const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, 
 const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
 const PASSWORD: Schema = { type: 'object', required: ['password'], properties: { password: { type: 'string', maxLength: 500 } } }
 
-export type Options = { port: number; web: string; bind?: string; name?: string; cert?: string; key?: string }
+export type Options = { port: number; web: string; dev?: boolean; bind?: string; name?: string; cert?: string; key?: string }
 export class App {
   private servers: ReturnType<typeof Bun.serve>[] = []
   private sessions = new Map<string, { used: number; streams: Set<() => void> }>()
   private wrong = new Map<string, { count: number; since: number }>()
   private queue: Promise<unknown> = Promise.resolve()
   private waiting = 0
-  private timer: ReturnType<typeof setInterval>
+  private timers: ReturnType<typeof setInterval>[] = []
+  private build = ''
   readonly workers = new Workers()
   readonly addresses: string[] = []
   private far = false
@@ -53,12 +54,21 @@ export class App {
     this.addresses.push(`http://localhost:${o.port}`)
     this.far = !!o.name || (!!o.bind && o.bind !== '127.0.0.1')
     if (this.far) { this.place(); if (o.name) this.addresses.push(`https://${o.name}:${o.port}`); else if (this.remote) this.addresses.push(`http://${this.remote.address}:${o.port}`) }
-    this.timer = setInterval(() => {
+    this.look()
+    this.timers.push(setInterval(() => this.look(), o.dev ? 400 : 10000), setInterval(() => {
       const now = Date.now()
       for (const [t, s] of this.sessions) if (!s.streams.size && s.used < now - SESSION) this.sessions.delete(t)
       for (const [ip, w] of this.wrong) if (w.since < now - 60000) this.wrong.delete(ip)
       if (this.far) try { this.place() } catch (e) { console.error((e as Error).message) }
-    }, 10000)
+    }, 10000))
+  }
+  /** Which build of the page there is, from the names of its files. An open page of another build loads itself again. */
+  private look() {
+    let files: string[] = []
+    try { files = [...readFileSync(join(this.o.web, 'index.html'), 'utf8').matchAll(/\b(?:main|styles)-[A-Z0-9]{8}\.(?:js|css)/g)].map(m => m[0]) } catch {}
+    const build = [...new Set(files)].sort().join(' ')
+    if (!build || build === this.build || !files.every(f => existsSync(join(this.o.web, f)))) return // also while it is being written
+    this.build = build; this.workers.tell({ type: 'page', page: build })
   }
   private common(here: boolean, address = '') {
     const o = this.o, names = here ? [`localhost:${o.port}`, `127.0.0.1:${o.port}`] : [`${o.name ?? address}:${o.port}`], scheme = here || !o.name ? 'http://' : 'https://'
@@ -122,7 +132,7 @@ export class App {
       return v as Record<string, any>
     }
     const given = TOKEN.exec(request.headers.get('authorization') ?? '')?.[1], session = given ? this.sessions.get(given) : undefined, fresh = session && (session.streams.size > 0 || session.used > Date.now() - SESSION)
-    if (path === '/api/state' && method === 'GET') return Response.json({ new: !this.vault.exists, here, session: !!fresh, locked: !this.vault.open, shortest: SHORTEST })
+    if (path === '/api/state' && method === 'GET') return Response.json({ new: !this.vault.exists, here, session: !!fresh, locked: !this.vault.open, page: this.build, shortest: SHORTEST })
     if (path === '/api/setup' && method === 'POST') {
       if (!here) throw new Problem(403, 'Choose the first password on the computer that runs lazysec')
       const { password } = await body(PASSWORD)
@@ -212,7 +222,7 @@ export class App {
         const stop = this.workers.listen((n: News) => send(n)), beat = setInterval(() => send({ type: 'alive' }), 15000)
         close = () => { stop(); clearInterval(beat); session.streams.delete(close); session.used = Date.now(); try { c.close() } catch {} }
         session.streams.add(close)
-        send({ type: 'start', servers: this.workers.states(), events: this.workers.newest() })
+        send({ type: 'start', page: this.build, servers: this.workers.states(), events: this.workers.newest() })
       },
       cancel: () => close(),
     }, new ByteLengthQueuingStrategy({ highWaterMark: 4_000_000 })), { headers: { 'content-type': 'application/x-ndjson' } })
@@ -227,5 +237,5 @@ export class App {
     // Files with a fingerprint in their name never change.
     return new Response(file, { headers: { 'content-type': type ?? TYPES['.html']!, 'cache-control': /-[A-Z0-9]{8}\.(js|css)$/.test(name) ? 'private, max-age=31536000, immutable' : 'no-cache' } })
   }
-  close() { clearInterval(this.timer); for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close(); this.vault.lock(); for (const s of this.servers) void s.stop(true) }
+  close() { for (const t of this.timers) clearInterval(t); for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close(); this.vault.lock(); for (const s of this.servers) void s.stop(true) }
 }

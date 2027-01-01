@@ -132,7 +132,7 @@ export class Workers {
   private links = new Map<string, Link>()
   private listeners = new Set<(n: News) => void>()
   private events: Seen[] = []
-  private tell = (n: News) => {
+  tell = (n: News) => {
     if (n.type === 'event') { this.events.push(n.event); if (this.events.length > KEEP * 1.2) this.events = this.newest() }
     for (const l of this.listeners) l(n)
   }

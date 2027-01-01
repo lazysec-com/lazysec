@@ -1,6 +1,6 @@
 /** The page in a real browser, with two real workers and a stand-in for the firewall: bun tests/page.ts [folder for pictures]
  *  With --stay it keeps running, to look at it yourself. */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeInvite, type Right } from '../packages/api/src/index.ts'
@@ -25,7 +25,8 @@ const server = (name: string, mode: 'block' | 'watch', right: Right, port: numbe
   return { api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [01/Jan/2027:10:00:00 +0000] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now())), close: () => { api.blocker!.close(); api.close(); store.close() } }
 }
 const one = server('web-1', 'block', 'write', PORT + 1), two = server('web-2', 'watch', 'read', PORT + 2)
-const app = new App(new Vault(join(temp, 'servers.vault')), { port: PORT, web: join(import.meta.dir, '../dist/web/browser') })
+const web = join(temp, 'web'); cpSync(join(import.meta.dir, '../dist/web/browser'), web, { recursive: true })
+const app = new App(new Vault(join(temp, 'servers.vault')), { port: PORT, web, dev: true })
 const browser = Bun.spawn([chrome, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(temp, 'chrome')}`, '--no-first-run', '--disable-background-networking', '--hide-scrollbars', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdout: 'ignore', stderr: 'ignore' })
 let failed = 0, n = 0
 try {
@@ -76,6 +77,13 @@ try {
   await step('it also fits a large screen, and light colours', async () => { await size(1280, 800, false); await press('Live'); await sees('203.0.113.9'); await wide('Live'); await picture('live-wide'); await size(1280, 800, false, false); await press('Servers'); await sees('web-1'); await picture('servers-light') })
   await step('a reload keeps the session; locking ends it, and the password brings everything back', async () => {
     await cdp('Page.reload'); await sees('web-1'); await press('Lock'); await sees('Lock lazysec?'); await press('Lock', open); await sees('Unlock'); await fill('#password', 'not the password'); await press('Unlock'); await sees('not right'); await fill('#password', PASSWORD); await press('Unlock'); await sees('web-1')
+  })
+  await step('a new build of the page loads itself, once, and nobody has to log in again', async () => {
+    await js('window.old = 1'); const main = readdirSync(web).find(f => /^main-.*js$/.test(f))!, index = join(web, 'index.html'), loads = () => js('performance.timeOrigin')
+    renameSync(join(web, main), join(web, 'main-AAAAAAAA.js')); writeFileSync(index, readFileSync(index, 'utf8').replaceAll(main, 'main-AAAAAAAA.js'))
+    for (let i = 0; i < 100 && await js('window.old ?? 0').catch(() => 1); i++) await Bun.sleep(50)
+    if (await js('window.old ?? 0')) throw new Error('the page is still the old one')
+    await sees('web-1'); const first = await loads(); await Bun.sleep(1500); if (await loads() !== first) throw new Error('it keeps loading')
   })
   await step('a forgotten password: cancelling keeps everything, a yes starts again', async () => {
     await press('Lock'); await press('Lock', open); await sees('Forgot the password?'); await press('Forgot the password?'); await sees('also removes all saved servers', open); await picture('forgot'); await press('Cancel', open); await sees('Unlock')
