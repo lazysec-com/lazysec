@@ -25,8 +25,7 @@ version=${1:-}; urgent=no; case "${2:-}" in '') ;; --urgent) urgent=yes;; *) fai
 tag="v$version"
 [ -f "$key" ] && [ -s install/release-signers ] || fail "There is no signing key yet: ./release.sh key"
 # Bun is needed near the end: look for it before anything is built. It does not have to be in the PATH.
-for d in "$HOME/.bun/bin" "$PWD"/../experiments/.tools/bun-darwin-*; do command -v bun >/dev/null || [ ! -x "$d/bun" ] || PATH="$d:$PATH"; done
-command -v bun >/dev/null || fail "Bun is missing. Install it: https://bun.com/docs/installation"
+. ./find-bun.sh; find_bun || fail "Bun 1.5 or newer is missing. Install it: https://bun.com/docs/installation"
 help=$(gh attestation verify --help 2>&1 || true); [[ "$help" == *--source-digest* && "$help" == *--signer-workflow* ]] || fail "Your GitHub tool is too old or missing: brew upgrade gh"
 # Not "gh auth status": that also fails when another saved account has expired.
 [ "$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null)" = true ] || fail "Your GitHub account cannot publish to $repo. Log in with one that can: gh auth login"

@@ -2,8 +2,7 @@
 # Starts the interface from this folder. Everything after it goes to lazysec: ./start.sh --help
 set -euo pipefail
 cd "$(dirname "$0")"
-for d in "$HOME/.bun/bin" "$PWD"/../experiments/.tools/bun-darwin-*; do command -v bun >/dev/null || [ ! -x "$d/bun" ] || PATH="$d:$PATH"; done
-command -v bun >/dev/null || { echo "Bun is missing. Install it: https://bun.com/docs/installation" >&2; exit 1; }
+. ./find-bun.sh; find_bun || { echo "Bun 1.5 or newer is missing. Install it: https://bun.com/docs/installation" >&2; exit 1; }
 [ -d node_modules ] || bun install --frozen-lockfile --ignore-scripts
 if [ ! -f dist/web/browser/index.html ] || [ -n "$(find web/src web/libs web/public web/package.json web/angular.json packages/api/src packages/app/src/messages.ts -newer dist/web/browser/index.html -print | head -1)" ]; then
   # Angular needs a recent Node to build the page.
