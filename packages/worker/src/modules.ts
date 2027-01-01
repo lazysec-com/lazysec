@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import type { Action } from '@lazysec/api'
 import { pattern } from './pattern.ts'
 
-export const FORMAT = 1
+export const FORMAT = 1, VERSION = '0.2.0'
 export type Source = { type: 'file'; paths: string[] } | { type: 'journal'; units: string[]; programs: string[] }
-export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string }
+export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string; trusts: boolean }
 export type Test = { field: string; match: RegExp | Set<string> }
 export type LimitKind = { id: string; module: string; count: number; within: number; distinct: string | null; explain: string }
 export type RuleKind = { id: string; module: string; events: Set<string>; where: Test[]; unless: Test[]; limit: string | null; firstTime: string[]; action: Action; alert: boolean; explain: string }
@@ -74,7 +74,8 @@ export function loadModule(folder: string): Module {
   const top = new Reader(head, file, ['format', 'name', 'needs_worker', 'description', 'source', 'event'])
   if (head.format !== FORMAT) throw new Error(`${file}: format ${head.format} needs another worker version`)
   const name = top.text('name', ID)
-  top.text('needs_worker', /^[0-9]+\.[0-9]+$/)
+  const needs = top.text('needs_worker', /^[0-9]+\.[0-9]+$/).split('.').map(Number), have = VERSION.split('.').map(Number)
+  if (needs[0]! > have[0]! || (needs[0] === have[0] && needs[1]! > have[1]!)) throw new Error(`${file}: this module needs worker ${needs.join('.')}, this is ${VERSION}`)
   const sources = tables(head, 'source', file).map((t): Source => {
     const r = new Reader(t, `${file}, source`, ['type', 'paths', 'units', 'programs']), type = r.text('type', /^(file|journal)$/)
     if (type === 'file') {
@@ -85,13 +86,13 @@ export function loadModule(folder: string): Module {
     return { type: 'journal', units: r.list('units', /^[A-Za-z0-9@_.-]+\.service$/), programs: r.list('programs', /^[A-Za-z0-9_.-]+$/) }
   })
   const events = tables(head, 'event', file).map((t): EventKind => {
-    const r = new Reader(t, `${file}, event ${t.name}`, ['name', 'pattern', 'types', 'keep', 'text']), made = pattern(r.text('pattern'), true)
+    const r = new Reader(t, `${file}, event ${t.name}`, ['name', 'pattern', 'types', 'keep', 'text', 'trusts']), made = pattern(r.text('pattern'), true)
     const fields = [...made.source.matchAll(/\(\?<([a-z_]+)>/g)].map(m => m[1]!), types = (t.types ?? {}) as Record<string, 'url' | 'clf'>
     if (!fields.includes('ip')) throw new Error(`${file}, event ${t.name}: the pattern needs a field called ip`)
     for (const [f, type] of Object.entries(types)) if (!fields.includes(f) || !['url', 'clf'].includes(type)) throw new Error(`${file}, event ${t.name}: type of "${f}" is not valid`)
     const keep = r.list('keep', NAME, []), text = r.text('text')
     for (const f of [...keep, ...[...text.matchAll(/\{([a-z_]+)\}/g)].map(m => m[1]!)]) if (!keep.includes(f) || !fields.includes(f)) throw new Error(`${file}, event ${t.name}: "${f}" must be a field and in keep`)
-    return { name: r.text('name', NAME), pattern: made, types, keep, text }
+    return { name: r.text('name', NAME), pattern: made, types, keep, text, trusts: r.flag('trusts') }
   })
   if (!sources.length || !events.length) throw new Error(`${file}: a module needs a source and an event`)
   if (new Set(events.map(e => e.name)).size !== events.length) throw new Error(`${file}: two events have the same name`)

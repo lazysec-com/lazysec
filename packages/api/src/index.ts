@@ -2,13 +2,13 @@
 import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
 
-export const API = { major: 1, minor: 0 } as const
+export const API = { major: 1, minor: 1 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
 export type Right = 'read' | 'write'
 
-export type Hello = { worker: string; api: string; server: string; mode: 'watch'; can: string[]; right: Right }
+export type Hello = { worker: string; api: string; server: string; mode: 'watch' | 'block'; can: string[]; right: Right }
 export type Event = {
   /** Only recorded events have a number; ordinary ones are shown live and then forgotten. */
   id?: number
@@ -27,8 +27,8 @@ export type Decision = {
   until: number
   rule: string
   reason: string
-  /** would-block: blocking is not built in yet. spared: never blocked automatically, see `why`. noticed: the rule only watches. */
-  state: 'would-block' | 'spared' | 'noticed'
+  /** would-block: this server only watches. spared: never blocked automatically, see `why`. noticed: the rule only watches. undone: unblocked, see `why`. */
+  state: 'blocked' | 'would-block' | 'spared' | 'noticed' | 'undone'
   why: string
 }
 export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; alert: boolean; today: number }
@@ -40,6 +40,8 @@ const text: Schema = { type: 'string' }, number: Schema = { type: 'integer' }
 const list = (items: Schema): Schema => ({ type: 'array', items })
 const object = (properties: Record<string, Schema>): Schema => ({ type: 'object', properties })
 const EVENT = object({ id: number, at: number, module: text, event: text, ip: text, rules: list(text), text, fields: { type: 'object', properties: {}, additionalProperties: true } })
+
+const DECISION = object({ id: number, ip: text, at: number, until: number, rule: text, reason: text, state: text, why: text })
 
 export type Parameter = { name: string; in: 'path' | 'query'; schema: Schema; description: string }
 export type Route = { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; right: Right; summary: string; parameters?: Parameter[]; body?: Schema; answer?: Schema; stream?: true }
@@ -66,10 +68,19 @@ export const ROUTES = {
     summary: 'Events as they happen (Server-Sent Events). Send Last-Event-ID after a break to get what was missed',
     parameters: [{ name: 'all', in: 'query', schema: { type: 'string', enum: ['true', 'false'] }, description: 'Also ordinary requests and logins that no rule matches' }],
   },
-  decisions: { method: 'GET', path: '/v1/decisions', right: 'read', summary: 'Limits that were reached, and what would have been blocked. Newest first', answer: list(object({ id: number, ip: text, at: number, until: number, rule: text, reason: text, state: text, why: text })) },
+  decisions: { method: 'GET', path: '/v1/decisions', right: 'read', summary: 'Limits that were reached, and what followed. Newest first', answer: list(DECISION) },
+  blocks: { method: 'GET', path: '/v1/blocks', right: 'read', summary: 'Who is blocked now. Newest first', answer: list(DECISION) },
+  block: {
+    method: 'POST', path: '/v1/blocks', right: 'write', summary: 'Block an address on every port. For IPv6, its whole /64',
+    body: { type: 'object', required: ['ip'], properties: {
+      ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}$' }, hours: { type: 'integer', minimum: 1, maximum: 8760, description: '24 if not given' }, reason: { type: 'string', maxLength: 200 },
+      force: { type: 'boolean', description: 'Also if it logged in over SSH lately or belongs to Cloudflare' },
+    } },
+  },
+  unblock: { method: 'DELETE', path: '/v1/blocks/{ip}', right: 'write', summary: 'Unblock an address', parameters: [{ name: 'ip', in: 'path', schema: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' }, description: 'The address' }] },
   allowed: { method: 'GET', path: '/v1/allowed', right: 'read', summary: 'Addresses that are never blocked', answer: list(object({ id: number, ip: text, name: text, at: number, by: text })) },
   allow: {
-    method: 'POST', path: '/v1/allowed', right: 'write', summary: 'Never block an address or a network',
+    method: 'POST', path: '/v1/allowed', right: 'write', summary: 'Never block an address or a network. Also unblocks it',
     body: { type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$', description: 'For example 203.0.113.5 or 203.0.113.0/24' }, name: { type: 'string', maxLength: 80 } } },
   },
   disallow: { method: 'DELETE', path: '/v1/allowed/{id}', right: 'write', summary: 'Remove an allowed address', parameters: [{ ...ID, schema: { type: 'string', pattern: '^[0-9]{1,15}$' } }] },

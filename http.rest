@@ -1,6 +1,6 @@
 # For the REST Client of VS Code and similar tools.
 # Put the key in a file called .env next to this one (Git ignores it):  LAZYSEC_KEY=lzs_...
-@server = http://my-server:9119
+@server = http://s6:9119
 @key = {{$dotenv LAZYSEC_KEY}}
 
 ### Versions, and what this key may do
@@ -21,6 +21,21 @@ Authorization: Bearer {{key}}
 
 ### What would have been blocked, and why
 GET {{server}}/v1/decisions
+Authorization: Bearer {{key}}
+
+### Who is blocked now
+GET {{server}}/v1/blocks
+Authorization: Bearer {{key}}
+
+### Block an address by hand
+POST {{server}}/v1/blocks
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "ip": "203.0.113.9", "hours": 24, "reason": "looks strange" }
+
+### Unblock it
+DELETE {{server}}/v1/blocks/203.0.113.9
 Authorization: Bearer {{key}}
 
 ### Rules, with how often each matched in 24 hours

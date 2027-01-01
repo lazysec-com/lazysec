@@ -1,13 +1,14 @@
 /** The HTTP API: only on this server and its Tailscale address, and only with a key. */
 import { networkInterfaces } from 'node:os'
 import { API, ROUTES, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
+import type { Blocker } from './blocker.ts'
 import type { Engine } from './engine.ts'
-import { LOOPBACK, TAILSCALE, address, inside, network, type Net } from './ip.ts'
+import { LOOPBACK, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
 import type { Key, Keys } from './keys.ts'
+import { VERSION } from './modules.ts'
 import type { Store } from './store.ts'
 import type { Sources } from './sources.ts'
 
-export const VERSION = '0.1.0'
 const QUEUE = 4_000_000, HEARTBEAT = 15000, MOST_VIEWERS = 50, REPLAY = 50_000
 
 /** The Tailscale address of this server. Both the name of the interface and the range must fit. */
@@ -31,6 +32,8 @@ export class Api {
   private started = Date.now()
   private told = ''
   sources: Sources | undefined
+  blocker: Blocker | undefined
+  private version = 0
   constructor(private engine: Engine, private store: Store, private keys: Keys, readonly port: number, private name: string, private tailscale: boolean, private find = tailscaleAddress) {
     this.listen('127.0.0.1')
     this.place()
@@ -65,6 +68,8 @@ export class Api {
   /** A removed key also ends its open connections. */
   private check() {
     this.keys.refresh()
+    const version = this.store.version()
+    if (version !== this.version) { this.version = version; this.engine.reload(); void this.blocker?.sync() } // changed by a command
     for (const v of this.viewers) if (!this.keys.valid(v.key)) this.end(v)
     for (const [ip, w] of this.wrong) if (w.since < Date.now() - 60000) this.wrong.delete(ip)
   }
@@ -121,28 +126,45 @@ export class Api {
         const wrong = problem(route.body, body)
         if (wrong) throw new Refusal(400, wrong)
       }
-      const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : this.do(name, key, given, body)
+      const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : await this.do(name, key, given, body)
       return result instanceof Response ? result : Response.json(result ?? { ok: true }, { headers: { 'cache-control': 'no-store' } })
     }
     throw new Refusal(other ? 405 : 404, other ? 'This address does not do that' : 'There is nothing here. See /v1/openapi.json')
   }
 
-  private do(name: RouteName, key: Key, given: Record<string, string | number | undefined>, body: Record<string, unknown>): unknown {
+  private async do(name: RouteName, key: Key, given: Record<string, string | number | undefined>, body: Record<string, unknown>): Promise<unknown> {
     const now = Date.now(), { engine, store } = this, change = (what: string, work: () => void) => { store.together(() => { work(); store.changed(key.name, what, now) }); engine.reload() }
     switch (name) {
-      case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: 'watch', can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => r.right === 'read' || key.right === 'write').map(([n]) => n), right: key.right satisfies Right } satisfies Hello
+      case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => r.right === 'read' || key.right === 'write').map(([n]) => n), right: key.right satisfies Right } satisfies Hello
       case 'status': return {
-        mode: 'watch', started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
+        mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
         modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [],
       }
       case 'events': return store.events({ ...given, ip: given.ip === undefined ? undefined : address(String(given.ip)) ?? '', limit: Number(given.limit ?? 100) })
       case 'decisions': return store.decisions()
+      case 'blocks': return store.blocks(now)
+      case 'block': {
+        const ip = address(String(body.ip)), why = ip && engine.protected(ip, now)
+        if (!ip) throw new Refusal(400, 'This is not an IP address')
+        if (engine.mode !== 'block' || !this.blocker) throw new Refusal(409, 'This server only watches. Blocking is turned on in its config.toml')
+        if (why && (why.always || body.force !== true)) throw new Refusal(409, `Not blocked: ${why.why}${why.always ? '' : '. Send "force": true if you are sure'}`)
+        store.changed(key.name, `blocked ${visitor(ip)}`, now)
+        if (!await this.blocker.block(visitor(ip), Number(body.hours ?? 24), String(body.reason ?? ''), key.name)) throw new Refusal(503, `Saved, but the firewall has a problem: ${this.blocker.firewall.text}`)
+        return
+      }
+      case 'unblock': {
+        const ip = address(String(given.ip).split('/')[0]!), ended = ip && this.blocker ? await this.blocker.unblock([network(visitor(ip))!], `unblocked by ${key.name}`) : []
+        if (!ended.length) throw new Refusal(404, 'This address is not blocked')
+        store.changed(key.name, `unblocked ${ended.join(', ')}`, now)
+        return
+      }
       case 'allowed': return store.allowed()
       case 'allow': {
         const [ip, size] = String(body.ip).split('/'), net = network(String(body.ip)), one = address(ip!)
         if (!net || !one) throw new Refusal(400, 'This is not an IP address or network')
         if (net.to - net.from >= (net.v === 4 ? 1n << 24n : 1n << 96n)) throw new Refusal(400, 'This network is too large')
         change(`allowed ${body.ip} (${body.name})`, () => { if (!store.allow(size === undefined ? one : `${one}/${size}`, String(body.name), key.name, now)) throw new Refusal(400, 'This is already on the list') })
+        await this.blocker?.unblock([net], `allowed by ${key.name}`)
         return
       }
       case 'disallow': change(`removed allowed address ${store.allowed().find(a => a.id === Number(given.id))?.ip ?? ''}`, () => { if (!store.disallow(Number(given.id))) throw new Refusal(404, 'There is no such entry') }); return

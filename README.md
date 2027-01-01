@@ -4,16 +4,16 @@
 
 See what is happening on your servers in real time, understand it in plain words, and block it.
 
-> **Early work.** There is only the worker so far, and it **only watches**: it shows what it would block. The interface, blocking and one-command install come next.
+> **Early work.** There is only the worker so far. It watches, and blocks in the firewall if you turn that on. The interface and one-command install come next.
 
 ## The worker
 
 `lazysec-worker` runs on a Linux server. It reads logs (now Nginx and SSH), finds attacks with the rules from [lazysec-modules](https://github.com/lazysec-com/lazysec-modules), remembers them in a small database and answers over an HTTP API.
 
-- It runs as its own user without root rights, and can only read logs.
+- It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
 - Every request needs a key. Keys have a name and may only read, or also change things.
-- Secrets in web addresses (the part after `?`) are never stored, and nothing leaves the server.
+- Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines.
 
 ### Try it
 
@@ -46,11 +46,28 @@ curl -N -H "Authorization: Bearer $LAZYSEC_KEY" http://SERVER:9119/v1/events/liv
 
 `/v1/openapi.json` describes all of it, for Swagger and similar tools.
 
+### Blocking
+
+It starts by only watching. Look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
+
+- An attacker is blocked on every port, also those of Docker containers: for 24 hours, and a day longer each time they return, up to 7. For IPv6 the whole `/64` is blocked.
+- Never blocked: the server itself, internal and Tailscale addresses, and the allowed list. Not blocked automatically: who logged in over SSH in the last 7 days, Cloudflare's servers, and search engines that prove who they are.
+- It has its own firewall table, `inet lazysec`, and never touches other rules. Blocks stay while the worker is stopped or updated.
+
+On the server, also when the worker is not running:
+
+```
+sudo lazysec-worker blocks                        # who is blocked
+sudo lazysec-worker unblock 203.0.113.9           # or --all
+sudo lazysec-worker allow 203.0.113.9 office      # never block
+```
+
 ### Settings
 
 `/etc/lazysec/config.toml`, all optional. Restart after a change: `sudo systemctl restart lazysec-worker`.
 
 ```toml
+blocking = true           # false if left out: only watch
 name = "web-1"            # shown to the interface
 port = 9119
 tailscale = true          # false: only on the server itself

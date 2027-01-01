@@ -87,9 +87,12 @@ class JournalSource {
   state: SourceState
   private process: ReturnType<typeof Bun.spawn> | undefined
   private stopped = false
+  /** Resolved when it is known who logged in before. Nobody is blocked until then. */
+  ready: Promise<void>
   constructor(private source: Extract<Source, { type: 'journal' }>, private module: Module, private engine: Engine, private publish: Publish, private command = 'journalctl') {
     this.state = { module: module.name, name: `journal: ${source.units.join(', ')}`, state: 'waiting', text: '' }
-    void this.run()
+    this.ready = Promise.race([this.before(), Bun.sleep(60000)])
+    void this.ready.then(() => this.run())
   }
   private async run() {
     while (!this.stopped) {
@@ -100,16 +103,34 @@ class JournalSource {
       await Bun.sleep(Date.now() - started > 60000 ? 1000 : 10000)
     }
   }
+  private arguments(...more: string[]) { return ['--output=json', '--output-fields=MESSAGE,SYSLOG_IDENTIFIER', ...more, ...this.source.units.flatMap(u => ['--unit', u])] }
+  private start(args: string[]) { return Bun.spawn([this.command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } }) }
+  /** Once: who logged in during the last 7 days, such as the person installing this. */
+  private async before() {
+    const mark = `before ${this.state.name}`
+    if (!this.module.events.some(e => e.trusts) || this.engine.store.position(mark)) return
+    try {
+      const p = this.start(this.arguments('--no-pager', '--since=-7d')), problem = new Response(p.stderr).text()
+      this.process = p
+      for await (const { lines } of this.read(p.stdout)) this.engine.learn(this.module, lines, Date.now())
+      if (await p.exited) console.error(`Could not read earlier logins: ${(await problem).trim().slice(0, 200)}`)
+      else if (!this.stopped) this.engine.store.setPosition(mark, 'done')
+    } catch (e) { console.error(`Could not read earlier logins: ${(e as Error).message}`) }
+  }
   private async follow() {
     let from = this.engine.store.position(this.state.name)
     if (!from) this.engine.store.setPosition(this.state.name, from = `--since=@${Math.floor(Date.now() / 1000)}`)
-    const args = ['--follow', '--no-tail', '--output=json', '--output-fields=MESSAGE,SYSLOG_IDENTIFIER', from, ...this.source.units.flatMap(u => ['--unit', u])]
-    const p = Bun.spawn([this.command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } })
+    const p = this.start(this.arguments('--follow', '--no-tail', from))
     this.process = p; this.state.state = 'reading'; this.state.text = ''
     const problem = new Response(p.stderr).text()
+    for await (const { lines, last } of this.read(p.stdout)) if (last) this.publish(this.engine.take(this.module, lines, Date.now(), this.state.name, `--after-cursor=${last}`))
+    await p.exited
+    this.state.text = (await problem).trim().split('\n')[0]?.slice(0, 200) ?? ''
+  }
+  private async *read(output: ReadableStream<Uint8Array>): AsyncGenerator<{ lines: Line[]; last: string | undefined }> {
     let rest = ''
     const text = new TextDecoder()
-    for await (const part of p.stdout as unknown as AsyncIterable<Uint8Array>) {
+    for await (const part of output as unknown as AsyncIterable<Uint8Array>) {
       const rows = (rest + text.decode(part, { stream: true })).split('\n')
       rest = rows.pop()!
       if (rest.length > 1 << 20) rest = ''
@@ -124,10 +145,8 @@ class JournalSource {
         const message = Array.isArray(j.MESSAGE) ? Buffer.from(j.MESSAGE as number[]).toString('utf8') : j.MESSAGE
         if (typeof message === 'string') lines.push({ text: message, at: Math.floor(Number(j.__REALTIME_TIMESTAMP) / 1000) || undefined } as Line)
       }
-      if (last) this.publish(this.engine.take(this.module, lines, Date.now(), this.state.name, `--after-cursor=${last}`))
+      yield { lines, last }
     }
-    await p.exited
-    this.state.text = (await problem).trim().split('\n')[0]?.slice(0, 200) ?? ''
   }
   close() { this.stopped = true; this.process?.kill() }
 }
@@ -140,7 +159,7 @@ export class Sources {
   constructor(private engine: Engine, private publish: Publish) {
     for (const m of engine.modules) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, engine, publish))
     this.look(true)
-    void this.loop()
+    void Promise.all(this.journals.map(j => j.ready)).then(() => this.loop())
   }
   /** Finds new log files. */
   private look(fresh: boolean) {

@@ -1,50 +1,66 @@
-/** lazysec-worker: reads logs and decides what is an attack. This version only watches. */
-import { existsSync, mkdirSync } from 'node:fs'
+/** lazysec-worker: reads logs and decides what is an attack. Blocks it if `blocking = true` in config.toml. */
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { PORT } from '@lazysec/api'
+import { Blocker, undo } from './blocker.ts'
 import { Engine } from './engine.ts'
+import { Firewall } from './firewall.ts'
+import { address, network, visitor } from './ip.ts'
 import { addKey, Keys, readKeys, removeKey } from './keys.ts'
-import { loadAll, toml } from './modules.ts'
+import { loadAll, toml, VERSION } from './modules.ts'
 import { testModules } from './samples.ts'
-import { Api, ownAddresses, tailscaleAddress, VERSION } from './server.ts'
+import { Api, ownAddresses, tailscaleAddress } from './server.ts'
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
 
-const HELP = `lazysec-worker ${VERSION} (only watches, does not block yet)
+const HELP = `lazysec-worker ${VERSION}
 
   lazysec-worker run                          start (the service does this)
   lazysec-worker key add NAME --read|--write  make a key for the API; it is shown once
   lazysec-worker key list
   lazysec-worker key remove NAME              stops working at once
+  lazysec-worker blocks                       who is blocked now
+  lazysec-worker unblock IP|--all             let an address, or everybody, in again
+  lazysec-worker allow IP NAME                never block an address or network, and unblock it
   lazysec-worker sources                      which logs would be read
   lazysec-worker test FOLDER                  check modules with their samples
   lazysec-worker version
 
 Options: --config FOLDER (/etc/lazysec)  --data FOLDER (/var/lib/lazysec)  --modules FOLDER (/usr/local/share/lazysec/modules)`
 
-type Config = { name: string; port: number; tailscale: boolean; modules: string[] | undefined; keep_days: number }
+type Config = { blocking: boolean; name: string; port: number; tailscale: boolean; modules: string[] | undefined; keep_days: number }
 function readConfig(folder: string): Config {
   const file = join(folder, 'config.toml'), c = existsSync(file) ? toml(file) : {}
-  for (const k of Object.keys(c)) if (!['name', 'port', 'tailscale', 'modules', 'keep_days'].includes(k)) throw new Error(`${file}: unknown setting "${k}"`)
-  const { name = hostname(), port = PORT, tailscale = true, modules, keep_days = 30 } = c as Partial<Config>
+  for (const k of Object.keys(c)) if (!['blocking', 'name', 'port', 'tailscale', 'modules', 'keep_days'].includes(k)) throw new Error(`${file}: unknown setting "${k}"`)
+  const { blocking = false, name = hostname(), port = PORT, tailscale = true, modules, keep_days = 30 } = c as Partial<Config>
+  if (typeof blocking !== 'boolean') throw new Error(`${file}: "blocking" must be true or false`)
   if (typeof name !== 'string' || !/^[A-Za-z0-9._-]{1,60}$/.test(name)) throw new Error(`${file}: "name" is not valid`)
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`${file}: "port" must be between 1024 and 65535`)
   if (typeof tailscale !== 'boolean') throw new Error(`${file}: "tailscale" must be true or false`)
   if (modules !== undefined && (!Array.isArray(modules) || modules.some(m => typeof m !== 'string'))) throw new Error(`${file}: "modules" must be a list`)
   if (!Number.isInteger(keep_days) || keep_days < 1 || keep_days > 365) throw new Error(`${file}: "keep_days" must be between 1 and 365`)
-  return { name, port, tailscale, modules, keep_days }
+  return { blocking, name, port, tailscale, modules, keep_days }
 }
 
 function options(args: string[]) {
   const words: string[] = [], given = new Map<string, string>(), flags = new Set<string>()
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
-    if (['--config', '--data', '--modules'].includes(a)) { const v = args[++i]; if (!v) throw new Error(`${a} needs a folder`); given.set(a, v) } else if (['--read', '--write'].includes(a)) flags.add(a)
+    if (['--config', '--data', '--modules'].includes(a)) { const v = args[++i]; if (!v) throw new Error(`${a} needs a folder`); given.set(a, v) } else if (['--read', '--write', '--all'].includes(a)) flags.add(a)
     else if (a.startsWith('-') && !['--help', '--version', '-h'].includes(a)) throw new Error(`Unknown option ${a}`)
     else words.push(a)
   }
   return { words, flags, config: given.get('--config') ?? '/etc/lazysec', data: given.get('--data') ?? '/var/lib/lazysec', modules: given.get('--modules') ?? '/usr/local/share/lazysec/modules' }
+}
+
+/** The commands of the owner work while the service runs, and also when it does not. Files must stay its own, not root's. */
+function openStore(folder: string): Store {
+  const file = join(folder, 'lazysec.db')
+  if (!existsSync(file)) throw new Error(`There is no history in ${folder}. Is this run with sudo?`)
+  if (process.getuid?.() === 0) { const s = statSync(file); process.setgroups?.([]); process.setgid!(s.gid); process.setuid!(s.uid) }
+  process.umask(0o077)
+  return new Store(file)
 }
 
 async function main(args: string[]): Promise<number> {
@@ -54,17 +70,19 @@ async function main(args: string[]): Promise<number> {
       const config = readConfig(folders.config), modules = loadAll(folders.modules, config.modules)
       if (!modules.length) throw new Error(`There are no modules in ${folders.modules}`)
       mkdirSync(folders.data, { recursive: true, mode: 0o700 })
-      const store = new Store(join(folders.data, 'lazysec.db')), engine = new Engine(modules, store, ownAddresses)
+      const store = new Store(join(folders.data, 'lazysec.db')), engine = new Engine(modules, store, ownAddresses, config.blocking ? 'block' : 'watch')
+      const blocker = new Blocker(engine, store, new Firewall(config.port))
       engine.remember(Date.now())
       const api = new Api(engine, store, new Keys(keyFile), config.port, config.name, config.tailscale), sources = new Sources(engine, api.publish)
-      api.sources = sources
+      api.sources = sources; api.blocker = blocker
+      await blocker.sync()
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
       tidy()
       const timer = setInterval(tidy, 600000)
-      console.log(`lazysec-worker ${VERSION} watches with: ${modules.map(m => m.name).join(', ')}. API on ${api.listening().join(' and ')}`)
+      console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${modules.map(m => m.name).join(', ')}. API on ${api.listening().join(' and ')}`)
       if (!readKeys(keyFile).length) console.log('There is no key yet: sudo lazysec-worker key add NAME --write')
       await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
-      clearInterval(timer); sources.close(); api.close(); store.close()
+      clearInterval(timer); sources.close(); blocker.close(); api.close(); store.close()
       return 0
     }
     case 'key':
@@ -79,6 +97,35 @@ async function main(args: string[]): Promise<number> {
         return 0
       }
       throw new Error('Usage: lazysec-worker key add NAME --read|--write, key list, or key remove NAME')
+    case 'blocks': {
+      const store = openStore(folders.data), now = Date.now(), list = store.blocks(now)
+      for (const b of list) console.log(`${b.ip.padEnd(24)} ${String(Math.ceil((b.until - now) / 3600000)).padStart(4)} h left  ${b.reason}${b.rule === 'by-hand' ? ` (${b.why})` : ''}`)
+      console.log(list.length ? `${list.length} blocked` : 'Nobody is blocked'); store.close()
+      return 0
+    }
+    case 'unblock': {
+      const all = flags.has('--all'), ip = second ? address(second.split('/')[0]!) : undefined
+      if (all === !!second || (!all && !ip)) throw new Error('Usage: lazysec-worker unblock IP, or lazysec-worker unblock --all')
+      const firewall = new Firewall(readConfig(folders.config).port)
+      // First the firewall, so this helps even when the history is damaged. The service then sets up an empty table again.
+      if (all ? !await firewall.clear() : false) throw new Error(`The firewall could not be changed: ${firewall.text}. Is this run with sudo?`)
+      if (!all && !await firewall.remove(visitor(ip!))) console.log('It was not in the firewall')
+      const store = openStore(folders.data), ended = undo(store, all ? 'all' : [network(visitor(ip!))!], 'unblocked on the server', Date.now())
+      store.changed('the server', `unblocked ${all ? 'everybody' : ip}`, Date.now()); store.close()
+      console.log(ended.length ? `Unblocked: ${ended.length > 20 ? `${ended.length} addresses` : ended.join(', ')}` : 'Nobody was blocked')
+      return 0
+    }
+    case 'allow': {
+      const net = second ? network(second) : undefined
+      if (!net || !third || third.length > 80 || /\p{C}/u.test(third)) throw new Error('Usage: lazysec-worker allow IP NAME')
+      const firewall = new Firewall(readConfig(folders.config).port)
+      if (net.from === net.to) await firewall.remove(visitor(address(second!)!)).catch(() => {})
+      const store = openStore(folders.data), [ip, size] = second!.split('/')
+      if (!store.allow(size ? `${address(ip!)}/${size}` : address(ip!)!, third, 'the server', Date.now())) console.log('It was already on the list')
+      undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})`, Date.now()); store.close()
+      console.log(`${second} is never blocked from now on.`)
+      return 0
+    }
     case 'sources': {
       for (const m of loadAll(folders.modules, readConfig(folders.config).modules)) {
         console.log(`${m.name}: ${m.description}`)

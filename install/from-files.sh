@@ -7,6 +7,7 @@ main() {
   [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
   if [ "${1:-}" = remove ]; then
     systemctl disable --now lazysec-worker 2>/dev/null || true
+    nft delete table inet lazysec 2>/dev/null || true
     rm -rf /usr/local/bin/lazysec-worker /usr/local/share/lazysec /etc/systemd/system/lazysec-worker.service /etc/lazysec /var/lib/lazysec
     systemctl daemon-reload; userdel lazysec 2>/dev/null || true
     echo "lazysec-worker is removed, with its keys and history."; exit 0
@@ -27,6 +28,7 @@ main() {
   systemctl daemon-reload; systemctl enable --quiet lazysec-worker; systemctl restart lazysec-worker
   sleep 2; systemctl is-active --quiet lazysec-worker || { journalctl -u lazysec-worker -n 20 --no-pager; exit 1; }
   lazysec-worker sources
-  echo; echo "It runs, and only watches. Make a key with: sudo lazysec-worker key add laptop --write"
+  command -v nft >/dev/null || echo "Blocking needs the package nftables: sudo apt install nftables"
+  echo; echo "It runs. It blocks only if /etc/lazysec/config.toml says: blocking = true"; echo "Make a key with: sudo lazysec-worker key add laptop --write"
 }
 main "$@"

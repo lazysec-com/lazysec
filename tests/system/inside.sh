@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the disposable container: real systemd, Nginx, SSH and journal.
-set -euo pipefail; trap 'echo "FAILED at line $LINENO"; journalctl -u lazysec-worker -n 30 --no-pager | cut -c1-300' ERR
+set -Eeuo pipefail; trap 'echo "FAILED at line $LINENO"; journalctl -u lazysec-worker -n 30 --no-pager | cut -c1-300' ERR
 ok() { echo "ok $*"; }
 not() { if "$@" >/dev/null 2>&1; then echo "should have failed: $*"; return 1; fi; }  # a plain ! never stops the script
 [ -e /etc/disposable ] || { echo "only in the test container"; exit 1; }
@@ -14,13 +14,13 @@ KEY=$(lazysec-worker key add laptop --write | head -1); READ=$(lazysec-worker ke
 api() { curl -sS -m 5 -H "Authorization: Bearer ${K:-$KEY}" -H 'Content-Type: application/json' "http://${H:-127.0.0.1}:9119$1" "${@:2}"; }
 until_has() { for _ in $(seq 60); do api "$1" | grep -Eq "$2" && return; sleep .2; done; echo "no $2 in $1:"; api "$1" | tail -c 1500; return 1; }
 web() { curl -s -o /dev/null -H "X-Test-IP: $1" --path-as-is "${@:3}" "http://127.0.0.1$2"; }
-ok "installs as a service that only reads"
+not nft list table inet lazysec; ok "installs as a service that only watches, and does not touch the firewall"
 
 ps -o user= -p "$(systemctl show -p MainPID --value lazysec-worker)" | grep -qx lazysec
 [ "$(stat -c '%a %U %G' /etc/lazysec/keys.json)" = '640 root lazysec' ]; not grep -aq "${KEY#lzs_}" -r /etc/lazysec /var/lib/lazysec
 not su -s /bin/bash deploy -c 'cat /etc/lazysec/keys.json'; not su -s /bin/bash deploy -c 'ls /var/lib/lazysec'
-[ "$(grep CapEff "/proc/$(systemctl show -p MainPID --value lazysec-worker)/status" | awk '{print $2}')" = 0000000000000000 ]
-ok "runs without root, and other users cannot read its keys or history"
+[ "$(grep CapEff "/proc/$(systemctl show -p MainPID --value lazysec-worker)/status" | awk '{print $2}')" = 0000000000001000 ]  # only CAP_NET_ADMIN, for the firewall
+ok "runs without root and may only change the network, and other users cannot read its keys or history"
 
 for p in /.env '/.git/config?token=VERYSECRET' /wp-login.php /%2eaws/credentials; do web 198.51.100.7 "$p"; done
 web 198.51.100.7 /redfish/v1/; web 198.51.100.8 /; web 198.51.100.8 /missing.js

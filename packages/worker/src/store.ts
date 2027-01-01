@@ -16,6 +16,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_at ON events(at);
       CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL, rule TEXT NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL, why TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS decisions_ip ON decisions(ip, at);
+      CREATE TABLE IF NOT EXISTS trusted(ip TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS positions(source TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS seen(rule TEXT, value TEXT, at INTEGER NOT NULL, PRIMARY KEY(rule, value)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS hours(rule TEXT, hour INTEGER, count INTEGER NOT NULL, PRIMARY KEY(rule, hour)) WITHOUT ROWID;
@@ -40,9 +41,16 @@ export class Store {
   }
   lastEvent(): number { return (this.db.query('SELECT max(id) AS id FROM events').get() as { id: number | null }).id ?? 0 }
 
-  addDecision(d: Omit<Decision, 'id'>) {
-    this.db.query('INSERT INTO decisions(ip, at, until, rule, reason, state, why) VALUES (?, ?, ?, ?, ?, ?, ?)').run(d.ip, d.at, d.until, d.rule, d.reason, d.state, d.why)
+  addDecision(d: Omit<Decision, 'id'>): number {
+    return Number(this.db.query('INSERT INTO decisions(ip, at, until, rule, reason, state, why) VALUES (?, ?, ?, ?, ?, ?, ?)').run(d.ip, d.at, d.until, d.rule, d.reason, d.state, d.why).lastInsertRowid)
   }
+  endDecision(id: number, state: Decision['state'], why: string, until: number) { this.db.query('UPDATE decisions SET state = ?, why = ?, until = min(until, ?) WHERE id = ?').run(state, why, until, id) }
+  /** Who is blocked now. */
+  blocks(now: number) { return this.db.query("SELECT * FROM decisions WHERE state = 'blocked' AND until > ? ORDER BY id DESC LIMIT 50000").all(now) as Decision[] }
+  trust(ip: string, at: number) { this.db.query('INSERT INTO trusted VALUES (?, ?) ON CONFLICT DO UPDATE SET at = max(at, excluded.at)').run(ip, at) }
+  trusted(ip: string, since: number) { return !!this.db.query('SELECT 1 FROM trusted WHERE ip = ? AND at >= ?').get(ip, since) }
+  /** Changes when another program, such as a command of the owner, changed something. */
+  version() { return (this.db.query('PRAGMA data_version').get() as { data_version: number }).data_version }
   decisions(limit = 500) { return this.db.query('SELECT * FROM decisions ORDER BY id DESC LIMIT ?').all(limit) as Decision[] }
   decisionsOf(ip: string, since: number) { return this.db.query('SELECT * FROM decisions WHERE ip = ? AND at >= ? ORDER BY id DESC').all(ip, since) as Decision[] }
 
@@ -74,7 +82,8 @@ export class Store {
   /** Attackers decide how much is recorded, so there is a limit on age and on number. */
   prune(now: number, days: number, most = MOST_EVENTS) {
     this.db.query('DELETE FROM events WHERE at < ? OR id <= ?').run(now - days * 86400000, this.lastEvent() - most)
-    this.db.query('DELETE FROM decisions WHERE at < ?').run(now - Math.max(days, 31) * 86400000)
+    this.db.query('DELETE FROM decisions WHERE at < ? AND until < ?').run(now - Math.max(days, 31) * 86400000, now)
+    this.db.query('DELETE FROM trusted WHERE at < ?').run(now - 31 * 86400000)
     this.db.query('DELETE FROM hours WHERE hour < ?').run(Math.floor(now / 3600000) - 24 * 8)
     this.db.query('DELETE FROM changes WHERE id <= (SELECT max(id) FROM changes) - 10000').run()
   }
