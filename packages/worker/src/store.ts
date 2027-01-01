@@ -57,6 +57,12 @@ export class Store {
   position(source: string) { return (this.db.query('SELECT value FROM positions WHERE source = ?').get(source) as { value: string } | null)?.value }
   setPosition(source: string, value: string) { this.db.query('INSERT OR REPLACE INTO positions VALUES (?, ?)').run(source, value) }
 
+  /** Before 0.5, the place in a journal was saved without the name of its module. */
+  oldPositions(module: string, journal: string) {
+    for (const before of ['', 'before ']) this.db.query('INSERT OR IGNORE INTO positions SELECT ?, value FROM positions WHERE source = ?').run(`${before}${module} ${journal}`, `${before}${journal}`)
+  }
+  dropPosition(source: string) { this.db.query('DELETE FROM positions WHERE source = ?').run(source) }
+
   /** True the first time this rule sees this value. */
   isNew(rule: string, value: string, at: number) { return this.db.query('INSERT INTO seen VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(rule, value, at).changes > 0 }
   today(now: number) {
@@ -68,11 +74,11 @@ export class Store {
   allow(ip: string, name: string, by: string, at: number) { return this.db.query('INSERT INTO allowed(ip, name, at, by) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(ip, name, at, by).changes > 0 }
   disallow(id: number) { return (this.db.query('DELETE FROM allowed WHERE id = ? RETURNING *').get(id) as Allowed | null) ?? undefined }
 
-  settings<T extends Action | { count: number; within: number }>(kind: 'rule' | 'limit') {
+  settings<T extends Action | boolean | { count: number; within: number }>(kind: 'rule' | 'limit' | 'module') {
     const rows = this.db.query('SELECT name, value FROM settings WHERE name LIKE ?').all(kind + ':%') as { name: string; value: string }[]
     return new Map(rows.map(r => [r.name.slice(kind.length + 1), JSON.parse(r.value) as T]))
   }
-  set(kind: 'rule' | 'limit', id: string, value: unknown) {
+  set(kind: 'rule' | 'limit' | 'module', id: string, value: unknown) {
     if (value === undefined) this.db.query('DELETE FROM settings WHERE name = ?').run(`${kind}:${id}`)
     else this.db.query('INSERT OR REPLACE INTO settings VALUES (?, ?)').run(`${kind}:${id}`, JSON.stringify(value))
   }

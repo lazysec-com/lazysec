@@ -1,13 +1,13 @@
 #!/bin/bash
-# The built worker in disposable containers: bash tests/system/run.sh [ubuntu:22.04 [inside blocking updating]]
+# The built worker in disposable containers: bash tests/system/run.sh [ubuntu:22.04 [inside blocking updating modules]]
 set -euo pipefail
-cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; shift || true; [ $# -gt 0 ] || set -- inside blocking updating; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"; out="$PWD/dist/test-$$"
+cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; shift || true; [ $# -gt 0 ] || set -- inside blocking updating modules; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"; out="$PWD/dist/test-$$"
 case "$(docker version --format '{{.Server.Arch}}')" in arm64) arch=arm64;; *) arch=x64;; esac
-trap 'docker rm -f "$name-inside" "$name-blocking" "$name-updating" >/dev/null 2>&1 || true; rm -rf "${out:?}"' EXIT
+trap 'docker rm -f "$name-inside" "$name-blocking" "$name-updating" "$name-modules" >/dev/null 2>&1 || true; rm -rf "${out:?}"' EXIT
 # Two versions with a key made for this test. They get updates from the container itself.
 mkdir -p "$out"; ssh-keygen -q -t ed25519 -N '' -C test -f "$out/key"; ssh-keygen -q -t ed25519 -N '' -C other -f "$out/other"
-echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$out/key.pub")" >"$out/signers"
-export LAZYSEC_SIGNERS="$out/signers" LAZYSEC_URL=http://127.0.0.1:8099
+echo "lazysec namespaces=\"lazysec-release,lazysec-modules\" $(cut -d' ' -f1,2 "$out/key.pub")" >"$out/signers"
+export LAZYSEC_SIGNERS="$out/signers" LAZYSEC_URL=http://127.0.0.1:8099 LAZYSEC_MODULES_URL=http://127.0.0.1:8099/modules
 LAZYSEC_OUT="$out" bash build-worker.sh "linux-$arch" >/dev/null; LAZYSEC_OUT="$out/next" LAZYSEC_VERSION=9.0.1 bash build-worker.sh "linux-$arch" >/dev/null
 for try in 1 2 3; do docker build -q --build-arg "BASE=$base" -t "$tag" tests/system >/dev/null && break; [ $try -lt 3 ] || exit 1; sleep 5; done  # the download can fail
 part() {

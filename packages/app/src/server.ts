@@ -201,6 +201,7 @@ export class App {
       if (method === 'GET' && clean) { const list = await ask(link.server, `/v1/${what}`); return Response.json((Array.isArray(list) ? list : []).slice(0, 1000).map(clean)) }
       if (method === 'POST') switch (what) {
         case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }) }
+        case 'module': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/modules/${b.id}`, 'PATCH', { on: b.on }) }
         case 'limit': { const b = await body({ type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400 } } }); return go(`/v1/limits/${b.id}`, 'PATCH', { count: b.count, within: b.within }) }
         case 'allow': { const b = await body({ type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$' }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/allowed', 'POST', { ip: b.ip, name: b.name }) }
         case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }

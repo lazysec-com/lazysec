@@ -1,9 +1,10 @@
 /** lazysec-worker: reads logs and decides what is an attack. Blocks it if `blocking = true` in config.toml. */
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { PORT, writeInvite, type Right } from '@lazysec/api'
 import { Blocker, undo } from './blocker.ts'
+import { Catalog } from './catalog.ts'
 import { BUILD, VERSION } from './build.ts'
 import { Engine } from './engine.ts'
 import { Firewall } from './firewall.ts'
@@ -13,7 +14,7 @@ import { loadAll, toml } from './modules.ts'
 import type { Setting } from './release.ts'
 import { testModules } from './samples.ts'
 import { Api, ownAddresses, tailscaleAddress } from './server.ts'
-import { askUpdate, install, modulesFolder, readState, remove, REQUEST, setSetting, updateNow } from './setup.ts'
+import { addModule, askUpdate, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
 
@@ -30,6 +31,10 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker update                       look for a newer version now, and install it
   lazysec-worker update --auto on|off|early   by itself: a day after it came out, never, or at once
   lazysec-worker remove                       remove it, with its settings, keys, history and blocks
+  lazysec-worker modules                      what it can read, and what this server could use
+  lazysec-worker module on|off NAME           switch one on or off
+  lazysec-worker module add FOLDER            one of your own; it only watches until you change its rules
+  lazysec-worker module remove NAME           one of your own
   lazysec-worker sources                      which logs would be read
   lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early]   from the unpacked download
   lazysec-worker test FOLDER                  check modules with their samples
@@ -69,11 +74,14 @@ function options(args: string[]) {
   return { words, flags, given, config: given.get('--config') ?? '/etc/lazysec', data: given.get('--data') ?? '/var/lib/lazysec', modules: given.get('--modules') ?? modulesFolder() }
 }
 
+/** So that looking for logs gives the same answer as in the service. */
+const logGroups = () => readFileSync('/etc/group', 'utf8').split('\n').map(l => l.split(':')).filter(g => g[0] === 'adm').map(g => Number(g[2]))
+
 /** The commands of the owner work while the service runs, and also when it does not. Files must stay its own, not root's. */
-function openStore(folder: string): Store {
+function openStore(folder: string, alsoReads = false): Store {
   const file = join(folder, 'lazysec.db')
   if (!existsSync(file)) throw new Error(`There is no history in ${folder}. Is this run with sudo?`)
-  if (process.getuid?.() === 0) { const s = statSync(file); process.setgroups?.([]); process.setgid!(s.gid); process.setuid!(s.uid) }
+  if (process.getuid?.() === 0) { const s = statSync(file); process.setgroups?.(alsoReads ? [s.gid, ...logGroups()] : []); process.setgid!(s.gid); process.setuid!(s.uid) }
   process.umask(0o077)
   return new Store(file)
 }
@@ -82,20 +90,21 @@ async function main(args: string[]): Promise<number> {
   const { words, flags, given, ...folders } = options(args), [command, second, third] = words, keyFile = join(folders.config, 'keys.json')
   switch (command) {
     case 'run': {
-      const config = readConfig(folders.config), modules = loadAll(folders.modules, config.modules)
-      if (!modules.length) throw new Error(`There are no modules in ${folders.modules}`)
+      const config = readConfig(folders.config)
       mkdirSync(folders.data, { recursive: true, mode: 0o700 })
-      const store = new Store(join(folders.data, 'lazysec.db')), engine = new Engine(modules, store, ownAddresses, config.blocking ? 'block' : 'watch')
+      const store = new Store(join(folders.data, 'lazysec.db')), catalog = new Catalog(folders.modules, join(folders.config, 'modules'), store, config.modules)
+      if (!catalog.modules.length) throw new Error(`There are no modules in ${folders.modules}`)
+      const engine = new Engine(catalog.active(), store, ownAddresses, config.blocking ? 'block' : 'watch')
       const blocker = new Blocker(engine, store, new Firewall(config.port))
       engine.remember(Date.now())
       const api = new Api(engine, store, new Keys(keyFile), config.port, config.name, config.tailscale), sources = new Sources(engine, api.publish)
-      api.sources = sources; api.blocker = blocker
+      api.sources = sources; api.blocker = blocker; api.catalog = catalog
       if (BUILD.signers) api.updates = { setting: config.updates, state: readState, request: REQUEST }
       await blocker.sync()
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
       tidy()
       const timer = setInterval(tidy, 600000)
-      console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${modules.map(m => m.name).join(', ')}. API on ${api.listening().join(' and ')}`)
+      console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${engine.modules.map(m => m.name).join(', ') || 'no modules'}. API on ${api.listening().join(' and ')}`)
       if (!readKeys(keyFile).length) console.log('There is no key yet: sudo lazysec-worker key add NAME --write')
       await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
       clearInterval(timer); sources.close(); blocker.close(); api.close(); store.close()
@@ -158,6 +167,23 @@ async function main(args: string[]): Promise<number> {
       undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})`, Date.now()); store.close()
       console.log(`${second} is never blocked from now on.`)
       return 0
+    }
+    case 'modules': {
+      const store = openStore(folders.data, true), list = new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules).list(Date.now())
+      for (const m of list) console.log(`${m.name.padEnd(16)} ${m.state.padEnd(10)} ${m.text || [m.description, m.own ? 'your own' : '', m.found].filter(Boolean).join('; ')}`)
+      if (list.some(m => m.state === 'suggested')) console.log('\nSwitch on what is suggested: sudo lazysec-worker module on NAME')
+      store.close()
+      return 0
+    }
+    case 'module': {
+      if ((second === 'on' || second === 'off') && third) {
+        const store = openStore(folders.data, true), catalog = new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules), changed = catalog.switch(third, second === 'on', 'the server', Date.now())
+        store.close(); console.log(`${third} ${changed ? 'is' : 'was already'} switched ${second}.`)
+        return 0
+      }
+      if (second === 'add' && third) return addModule(third, folders.modules, folders.config)
+      if (second === 'remove' && third) return removeModule(third, folders.config)
+      throw new Error('Usage: lazysec-worker module on|off NAME, module add FOLDER, or module remove NAME')
     }
     case 'sources': {
       for (const m of loadAll(folders.modules, readConfig(folders.config).modules)) {

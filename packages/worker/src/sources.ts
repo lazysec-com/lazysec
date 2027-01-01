@@ -15,9 +15,9 @@ class FileSource {
   private at = 0
   private rest = Buffer.alloc(0)
   private skipping = false
-  private key: string
+  readonly key: string
   state: SourceState
-  constructor(readonly file: string, private module: Module, private engine: Engine, private publish: Publish, fresh: boolean) {
+  constructor(readonly file: string, readonly module: Module, private engine: Engine, private publish: Publish, fresh: boolean) {
     this.key = `${module.name} ${file}`
     this.state = { module: module.name, name: file, state: 'waiting', text: '' }
     const saved = this.engine.store.position(this.key)
@@ -84,13 +84,15 @@ class FileSource {
 }
 
 class JournalSource {
+  readonly key: string
   state: SourceState
   private process: ReturnType<typeof Bun.spawn> | undefined
   private stopped = false
   /** Resolved when it is known who logged in before. Nobody is blocked until then. */
   ready: Promise<void>
-  constructor(private source: Extract<Source, { type: 'journal' }>, private module: Module, private engine: Engine, private publish: Publish, private command = 'journalctl') {
+  constructor(private source: Extract<Source, { type: 'journal' }>, readonly module: Module, private engine: Engine, private publish: Publish, private command = 'journalctl') {
     this.state = { module: module.name, name: `journal: ${source.units.join(', ')}`, state: 'waiting', text: '' }
+    this.key = `${module.name} ${this.state.name}` // two modules may read the same journal
     this.ready = Promise.race([this.before(), Bun.sleep(60000)])
     void this.ready.then(() => this.run())
   }
@@ -107,7 +109,7 @@ class JournalSource {
   private start(args: string[]) { return Bun.spawn([this.command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } }) }
   /** Once: who logged in during the last 7 days, such as the person installing this. */
   private async before() {
-    const mark = `before ${this.state.name}`
+    const mark = `before ${this.key}`
     if (!this.module.events.some(e => e.trusts) || this.engine.store.position(mark)) return
     try {
       const p = this.start(this.arguments('--no-pager', '--since=-7d')), problem = new Response(p.stderr).text()
@@ -118,12 +120,12 @@ class JournalSource {
     } catch (e) { console.error(`Could not read earlier logins: ${(e as Error).message}`) }
   }
   private async follow() {
-    let from = this.engine.store.position(this.state.name)
-    if (!from) this.engine.store.setPosition(this.state.name, from = `--since=@${Math.floor(Date.now() / 1000)}`)
+    let from = this.engine.store.position(this.key)
+    if (!from) this.engine.store.setPosition(this.key, from = `--since=@${Math.floor(Date.now() / 1000)}`)
     const p = this.start(this.arguments('--follow', '--no-tail', from))
     this.process = p; this.state.state = 'reading'; this.state.text = ''
     const problem = new Response(p.stderr).text()
-    for await (const { lines, last } of this.read(p.stdout)) if (last) this.publish(this.engine.take(this.module, lines, Date.now(), this.state.name, `--after-cursor=${last}`))
+    for await (const { lines, last } of this.read(p.stdout)) if (this.stopped) break; else if (last) this.publish(this.engine.take(this.module, lines, Date.now(), this.key, `--after-cursor=${last}`))
     await p.exited
     this.state.text = (await problem).trim().split('\n')[0]?.slice(0, 200) ?? ''
   }
@@ -160,6 +162,18 @@ export class Sources {
     for (const m of engine.modules) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, engine, publish))
     this.look(true)
     void Promise.all(this.journals.map(j => j.ready)).then(() => this.loop())
+  }
+  /** After modules were switched on or off. What happens while one is off is not read later: old attacks are not news. */
+  use() {
+    const on = new Set(this.engine.modules)
+    for (const [k, f] of this.files) if (!on.has(f.module)) { f.close(); this.files.delete(k); this.engine.store.dropPosition(f.key) }
+    for (const j of this.journals) if (!on.has(j.module)) {
+      // Once it is on again, it looks at who logged in meanwhile.
+      j.close(); this.engine.store.dropPosition(j.key); this.engine.store.dropPosition(`before ${j.key}`)
+    }
+    const read = this.journals = this.journals.filter(j => on.has(j.module))
+    for (const m of this.engine.modules) if (!read.some(j => j.module === m)) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, this.engine, this.publish))
+    this.look(true)
   }
   /** Finds new log files. */
   private look(fresh: boolean) {

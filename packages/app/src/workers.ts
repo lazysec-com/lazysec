@@ -23,6 +23,7 @@ const one = (v: unknown) => (v ?? {}) as Record<string, unknown>
 /** What one server has to show: each list with exactly these fields. */
 export const CLEAN: Record<string, (v: unknown) => unknown> = {
   rules: v => { const r = one(v); return { id: text(r.id, 60), module: text(r.module, 60), explain: text(r.explain), action: text(r.action, 10), original: text(r.original, 10), limit: text(r.limit, 60), today: number(r.today) } },
+  modules: v => { const m = one(v), state = text(m.state, 10); return { name: text(m.name, 60), description: text(m.description), state: ['on', 'off', 'suggested', 'missing'].includes(state) ? state : 'broken', found: text(m.found), own: m.own === true, rules: number(m.rules), today: number(m.today), protects: m.protects === true, fixed: m.fixed === true, text: text(m.text) } },
   limits: v => { const l = one(v); return { id: text(l.id, 60), module: text(l.module, 60), explain: text(l.explain), count: number(l.count), within: number(l.within) } },
   allowed: v => { const a = one(v); return { id: number(a.id), ip: text(a.ip, 50), name: text(a.name, 80), at: number(a.at), by: text(a.by, 60) } },
   changes: v => { const c = one(v); return { id: number(c.id), at: number(c.at), by: text(c.by, 60), what: text(c.what) } },

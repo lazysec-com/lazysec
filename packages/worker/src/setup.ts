@@ -3,10 +3,13 @@ import { chmodSync, chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, m
 import { basename, dirname, join } from 'node:path'
 import { BUILD, VERSION } from './build.ts'
 import { addKey, readKeys } from './keys.ts'
-import { loadAll, toml } from './modules.ts'
-import { decide, fetchPackage, newest, type Release, type Setting, type State } from './release.ts'
+import { Catalog } from './catalog.ts'
+import { loadAll, loadModule, toml } from './modules.ts'
+import { decide, fetchPackage, MODULES, newer, newest, NotThere, type Release, type Setting, type State } from './release.ts'
+import { testModules } from './samples.ts'
 import { tailscaleAddress } from './server.ts'
 import { findFiles } from './sources.ts'
+import { Store } from './store.ts'
 
 const LIB = '/usr/local/lib/lazysec', BIN = '/usr/local/bin/lazysec-worker', SYSTEMD = '/etc/systemd/system', ETC = '/etc/lazysec', CONFIG = `${ETC}/config.toml`
 export const DATA = '/var/lib/lazysec', UPDATES = '/var/lib/lazysec-update', REQUEST = `${DATA}/update-requested`, ASKED = `${UPDATES}/asked`
@@ -66,7 +69,7 @@ async function change(version: string): Promise<boolean> {
   const before = current()
   start(version)
   if (await healthy(version)) {
-    for (const f of readdirSync(LIB)) if (![version, before, 'current'].includes(f) && !f.startsWith('download-')) rmSync(join(LIB, f), { recursive: true, force: true })
+    for (const f of readdirSync(LIB)) if (![version, before, 'current'].includes(f) && !f.startsWith('download-') && !f.startsWith('modules-')) rmSync(join(LIB, f), { recursive: true, force: true })
     return true
   }
   if (before && before !== version && existsSync(join(LIB, before))) {
@@ -161,13 +164,19 @@ function saveState(s: State) { const f = join(UPDATES, 'state.json'); writeFileS
 /** What the service lazysec-update does, every hour or when asked. Requests have no content: they only mean "look now". */
 export async function updateNow(setting: Setting): Promise<number> {
   needRoot()
-  const asked = [REQUEST, ASKED].filter(f => { try { lstatSync(f); rmSync(f); return true } catch { return false } }).length > 0, before = readState()
+  const asked = [REQUEST, ASKED].filter(f => { try { lstatSync(f); rmSync(f); return true } catch { return false } }).length > 0, code = await workerNow(setting, asked)
+  // After a new worker, which has its own modules, the next hour is early enough.
+  if (!BUILD.signers || (setting === 'off' && !asked) || current() !== VERSION) return code
+  return await modulesNow(setting, asked) || code
+}
+async function workerNow(setting: Setting, asked: boolean): Promise<number> {
+  const before = readState()
   // After too many starts, systemd gives up watching for requests. This brings it back.
   if (!run('systemctl', 'is-active', 'lazysec-update.path').ok) { run('systemctl', 'reset-failed', 'lazysec-update.path'); run('systemctl', 'start', '--no-block', 'lazysec-update.path') }
   if (!BUILD.signers || (setting === 'off' && !asked)) return 0
   // Not in /tmp: some servers do not run programs from there.
   const folder = mkdtempSync(join(LIB, 'download-')), failed = before?.failed ?? null
-  const done = (state: State['state'], text: string, available: string | null, bad = failed) => { saveState({ at: Date.now(), state, text, available, failed: bad }); console.log(text); return state === 'failed' || state === 'problem' ? 1 : 0 }
+  const done = (state: State['state'], text: string, available: string | null, bad = failed) => { saveState({ at: Date.now(), state, text, available, failed: bad, ...(before?.modules ? { modules: before.modules } : {}) }); console.log(text); return state === 'failed' || state === 'problem' ? 1 : 0 }
   let r: Release | undefined
   for (const f of readdirSync(LIB)) if (f.startsWith('download-') && statSync(join(LIB, f)).mtimeMs < Date.now() - 86400000) rmSync(join(LIB, f), { recursive: true, force: true }) // interrupted
   try {
@@ -185,6 +194,48 @@ export async function updateNow(setting: Setting): Promise<number> {
   } catch (e) { return done('problem', `Update: ${(e as Error).message}`, r && r.version !== VERSION ? r.version : null) } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 
+const packageOf = (folder: string) => {
+  try { const t = toml(join(folder, 'package/package.toml')), { version, needs_worker: needs } = t; if (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && typeof needs === 'string' && /^\d+\.\d+$/.test(needs)) return { version, runs: !newer(`${needs}.0`, VERSION) } } catch { /* an older one without */ }
+  return { version: '0.0.0', runs: false }
+}
+/** New modules without a new worker. Data only: each is read and tested here before it is used. */
+async function modulesNow(setting: Setting, asked: boolean): Promise<number> {
+  const before = readState(), failed = before?.modules?.failed ?? null, have = packageOf(modulesFolder()).version, folder = mkdtempSync(join(LIB, 'download-')), link = join(LIB, 'modules-current')
+  const done = (state: State['state'], text: string, available: string | null, bad = failed) => {
+    saveState({ ...(before ?? { at: Date.now(), state: 'newest', text: '', available: null, failed: null }), modules: { at: Date.now(), state, text, available, failed: bad } }); console.log(text); return state === 'failed' || state === 'problem' ? 1 : 0
+  }
+  let r: Release | undefined
+  try {
+    try { r = await newest(folder, MODULES) } catch (e) { if (e instanceof NotThere) return done('newest', `The modules are ${have}. None were released on their own`, null, null); throw e }
+    const what = decide(r, have, setting, asked, failed, Date.now())
+    if (what === 'newest') return before?.modules?.state === 'updated' && !asked ? 0 : done('newest', `The modules are the newest, ${have}`, null, null)
+    if (what === 'waiting') return done('waiting', `Modules ${r.version} are available. They are installed by themselves one day after they came out`, r.version)
+    if (what === 'failed') return 0
+    const from = await fetchPackage(r, folder, MODULES), is = packageOf(from), name = `modules-${r.version}`, to = join(LIB, name), next = join(folder, 'next')
+    if (is.version !== r.version) throw new Error(`The download is not version ${r.version}`)
+    if (!is.runs) return done('waiting', `Modules ${r.version} need a newer worker first`, r.version)
+    for (const m of readdirSync(from)) {
+      if (!/^[a-z][a-z0-9-]{0,59}$/.test(m) || !lstatSync(join(from, m)).isDirectory()) continue
+      mkdirSync(join(next, m), { recursive: true })
+      for (const f of ['package.toml', 'module.toml', 'rules.toml', 'samples.toml']) if (existsSync(join(from, m, f)) && lstatSync(join(from, m, f)).isFile()) { copyFileSync(join(from, m, f), join(next, m, f)); chmodSync(join(next, m, f), 0o644) }
+      chmodSync(join(next, m), 0o755)
+    }
+    chmodSync(next, 0o755)
+    let problems: string[]
+    try { const t = testModules(next); problems = t.modules ? t.problems : ['it is empty'] } catch (e) { problems = [(e as Error).message] }
+    if (problems.length) return done('failed', `Modules ${r.version} have a problem, so ${have} stay: ${problems[0]!.slice(0, 200)}`, r.version, r.version)
+    const old = (() => { try { return readlinkSync(link) } catch { return undefined } })(), restart = () => { run('systemctl', 'reset-failed', 'lazysec-worker.service'); run('systemctl', 'restart', 'lazysec-worker.service') }
+    rmSync(to, { recursive: true, force: true }); renameSync(next, to); replaceLink(name, link); restart()
+    if (!await healthy(VERSION)) {
+      if (old) replaceLink(old, link); else rmSync(link, { force: true })
+      rmSync(to, { recursive: true, force: true }); restart()
+      return done('failed', `The worker does not run with modules ${r.version}, so ${have} are back`, r.version, r.version)
+    }
+    for (const f of readdirSync(LIB)) if (f.startsWith('modules-') && ![name, 'modules-current'].includes(f)) rmSync(join(LIB, f), { recursive: true, force: true })
+    return done('updated', `Modules updated from ${have} to ${r.version}`, null, null)
+  } catch (e) { return done('problem', `Modules: ${(e as Error).message}`, r && r.version !== have ? r.version : null) } finally { rmSync(folder, { recursive: true, force: true }) }
+}
+
 /** The owner's command. The service does the work, so there is never more than one update at a time. */
 export function askUpdate(): number {
   needRoot()
@@ -194,7 +245,40 @@ export function askUpdate(): number {
   run('systemctl', 'reset-failed', 'lazysec-update.service'); run('systemctl', 'start', 'lazysec-update.service')
   const s = readState()
   if (!s || s.at === before) throw new Error('The update did not run. See: journalctl -u lazysec-update')
-  console.log(s.text)
-  return ['failed', 'problem'].includes(s.state) ? 1 : 0
+  console.log(s.text); if (s.modules) console.log(s.modules.text)
+  return [s.state, s.modules?.state].some(x => x === 'failed' || x === 'problem') ? 1 : 0
 }
-export const modulesFolder = () => { const f = join(dirname(realpathSync(process.execPath)), 'modules'); return basename(process.execPath).startsWith('bun') || !existsSync(f) ? '/usr/local/share/lazysec/modules' : f }
+/** A module of the owner. Only here on the server: no key and no program elsewhere can add one. */
+export function addModule(from: string, official: string, config: string): number {
+  needRoot()
+  const m = loadModule(from), own = join(config, 'modules'), group = statSync(config).gid, next = join(own, '.new', m.name), to = join(own, m.name)
+  mkdirSync(own, { recursive: true }); rmSync(join(own, '.new'), { recursive: true, force: true }); mkdirSync(next, { recursive: true })
+  try {
+    for (const f of ['module.toml', 'rules.toml', 'samples.toml']) if (existsSync(join(from, f))) copyFileSync(join(from, f), join(next, f))
+    const { problems } = testModules(join(own, '.new'))
+    if (problems.length) throw new Error(`The module has ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n  ${problems.slice(0, 10).join('\n  ')}`)
+    const store = new Store(':memory:'), catalog = new Catalog(official, join(own, '.new'), store, undefined); store.close()
+    if (catalog.broken.length) throw new Error(`${m.name}: ${catalog.broken[0]!.text}`)
+    for (const f of [own, next]) { chownSync(f, 0, group); chmodSync(f, 0o750) }
+    for (const f of readdirSync(next)) { chownSync(join(next, f), 0, group); chmodSync(join(next, f), 0o640) }
+    rmSync(to, { recursive: true, force: true }); renameSync(next, to)
+  } finally { rmSync(join(own, '.new'), { recursive: true, force: true }) }
+  run('systemctl', 'try-restart', 'lazysec-worker.service')
+  console.log(`${m.name} is added. Switch it on: sudo lazysec-worker module on ${m.name}\nIts rules only watch. To let one block, change it in the interface.`)
+  return 0
+}
+export function removeModule(name: string, config: string): number {
+  needRoot()
+  const folder = join(config, 'modules', name)
+  if (!/^[a-z][a-z0-9-]{0,59}$/.test(name) || !existsSync(folder)) throw new Error(`There is no module of your own called ${name}`)
+  rmSync(folder, { recursive: true }); run('systemctl', 'try-restart', 'lazysec-worker.service'); console.log(`${name} is removed.`)
+  return 0
+}
+/** The modules that came with this worker, or newer ones that were downloaded since. */
+export function modulesFolder() {
+  const mine = join(dirname(realpathSync(process.execPath)), 'modules')
+  if (basename(process.execPath).startsWith('bun') || !existsSync(mine)) return '/usr/local/share/lazysec/modules'
+  if (dirname(mine) !== join(LIB, VERSION)) return mine // not installed: run from the download
+  try { const later = realpathSync(join(LIB, 'modules-current')), p = packageOf(later); if (p.runs && newer(p.version, packageOf(mine).version)) return later } catch { /* none */ }
+  return mine
+}

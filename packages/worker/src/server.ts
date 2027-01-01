@@ -3,6 +3,7 @@ import { networkInterfaces } from 'node:os'
 import { API, ROUTES, may, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
 import { writeFileSync } from 'node:fs'
 import type { Blocker } from './blocker.ts'
+import type { Catalog } from './catalog.ts'
 import { VERSION } from './build.ts'
 import type { Engine } from './engine.ts'
 import { LOOPBACK, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
@@ -34,6 +35,7 @@ export class Api {
   private told = ''
   sources: Sources | undefined
   blocker: Blocker | undefined
+  catalog: Catalog | undefined
   private version = 0
   private asked = 0
   /** How updates stand, and how to ask for one. Undefined if this build cannot update itself. */
@@ -69,11 +71,17 @@ export class Api {
   }
   listening() { return [...this.servers.keys()].map(h => `${h}:${this.port}`) }
 
+  /** Starts to read what was switched on, and stops reading the rest. */
+  private apply() {
+    const on = this.catalog?.active()
+    if (!on || (on.length === this.engine.modules.length && on.every((m, i) => m === this.engine.modules[i]))) return this.engine.reload()
+    this.engine.use(on); this.sources?.use()
+  }
   /** A removed key also ends its open connections. */
   private check() {
     this.keys.refresh()
     const version = this.store.version()
-    if (version !== this.version) { this.version = version; this.engine.reload(); void this.blocker?.sync() } // changed by a command
+    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync() } // changed by a command
     for (const v of this.viewers) if (!this.keys.valid(v.key)) this.end(v)
     for (const [ip, w] of this.wrong) if (w.since < Date.now() - 60000) this.wrong.delete(ip)
   }
@@ -178,6 +186,12 @@ export class Api {
         if (!rule) throw new Refusal(404, 'There is no such rule')
         const action = body.action === 'original' || body.action === rule.action ? undefined : body.action
         return change(`rule ${rule.id} set to ${action ?? `${rule.action} (original)`}`, () => store.set('rule', rule.id, action))
+      }
+      case 'modules': return this.catalog?.list(now) ?? []
+      case 'module': {
+        if (!this.catalog?.modules.some(m => m.name === given.id)) throw new Refusal(404, 'There is no such module')
+        try { this.catalog.switch(String(given.id), body.on === true, key.name, now) } catch (e) { throw new Refusal(409, (e as Error).message) }
+        return this.apply()
       }
       case 'limits': return engine.listLimits()
       case 'limit': {

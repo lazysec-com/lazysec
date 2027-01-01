@@ -57,6 +57,14 @@ ip netns exec other curl -s -m 3 -H "Authorization: Bearer $KEY" http://100.64.7
 ip link del tailscale0; sleep 6; [ "$(ss -Hltn 'sport = :9119' | awk '{print $4}')" = 127.0.0.1:9119 ]
 ok "listens on Tailscale when it appears, never on the public address; a container with the right key is refused"
 
+lazysec-worker modules >/tmp/m; grep -Eq '^nginx +on .*nginx is running' /tmp/m; grep -Eq '^ssh +on ' /tmp/m; K=$READ api /v1/modules/nginx -X PATCH -d '{"on":false}' | grep -q 'may only read'
+api /v1/modules/nginx -X PATCH -d '{"on":false}' | grep -q '"ok":true'; not grep -q web-env <(api /v1/rules); web 198.51.100.40 /.env; sleep .5; lazysec-worker module on nginx >/dev/null; sleep 2; web 198.51.100.41 /.env; until_has '/v1/events?ip=198.51.100.41' web-env; [ "$(api '/v1/events?ip=198.51.100.40')" = '[]' ]
+mkdir -p /srv/shop; sed 's/^name = "nginx"/name = "shop"/' /opt/lazysec-worker/modules/nginx/module.toml >/srv/shop/module.toml; for f in rules samples; do sed 's/"web-/"shop-/g' /opt/lazysec-worker/modules/nginx/$f.toml >/srv/shop/$f.toml; done
+not su -s /bin/bash deploy -c 'lazysec-worker module add /srv/shop'; lazysec-worker module add /srv/shop >/dev/null; lazysec-worker modules | grep -Eq '^shop +suggested .*your own'; lazysec-worker module on shop >/dev/null; sleep 2; api /v1/rules | grep -q '"id":"shop-env"[^}]*"action":"watch"'
+web 198.51.100.42 /.env; until_has '/v1/events?ip=198.51.100.42' shop-env; sed -i 's/^format = 1/format = 7/' /srv/shop/module.toml; not lazysec-worker module add /srv/shop; api /v1/rules | grep -q shop-env
+lazysec-worker module remove shop >/dev/null; sleep 2; not grep -q shop-env <(api /v1/rules); [ -z "$(ls -A /etc/lazysec/modules)" ]
+ok "modules can be switched while it runs; one of your own can only be added here, and only watches"
+
 K=$READ api /v1/rules/web-env -X PATCH -d '{"action":"off"}' | grep -q 'may only read'; api /v1/rules/web-env -X PATCH -d '{"action":"off"}' | grep -q '"ok":true'
 systemctl restart lazysec-worker; sleep 1.5; api /v1/rules | grep -q '"id":"web-env"[^}]*"action":"off"'; api /v1/changes | grep -q '"by":"laptop","what":"rule web-env set to off"'
 lazysec-worker key remove laptop >/dev/null; sleep 1.5; api /v1/status | grep -q 'valid key is needed'

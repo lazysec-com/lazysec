@@ -23,6 +23,7 @@ jobs:
       - run: bun run modules
       - run: bun test --timeout 20000 packages
       - run: bash tests/release.sh
+      - run: bash tests/modules-release.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24.24.0 }
       - { run: 'bun install --frozen-lockfile --ignore-scripts && npx ng build', working-directory: lazysec/web }

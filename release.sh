@@ -15,7 +15,7 @@ if [ "${1:-}" = key ]; then
   echo "Choose a long password. It is needed for every release, and cannot be recovered."
   ssh-keygen -q -t ed25519 -C lazysec-release -f "$key"
   if ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then rm -f "$key" "$key.pub"; fail "The key needs a password. Nothing was made."; fi
-  echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$key.pub")" >>install/release-signers
+  echo "lazysec namespaces=\"lazysec-release,lazysec-modules\" $(cut -d' ' -f1,2 "$key.pub")" >>install/release-signers
   echo; echo "Made $key. Keep a copy in your password manager: without it, installed servers can never be updated again."
   echo "The public half is in install/release-signers. Commit that file."; exit 0
 fi

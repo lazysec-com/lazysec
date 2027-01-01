@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeInvite } from '@lazysec/api'
+import { Catalog } from '../../worker/src/catalog.ts'
 import { Engine } from '../../worker/src/engine.ts'
 import { addKey, Keys, removeKey } from '../../worker/src/keys.ts'
 import { loadAll } from '../../worker/src/modules.ts'
@@ -14,11 +15,11 @@ import { cleanEvent } from '../src/workers.ts'
 
 const temp = mkdtempSync(join(tmpdir(), 'lazysec-app-')), file = join(temp, 'data/servers.vault'), web = join(temp, 'web'), keyFile = join(temp, 'keys.json')
 const PORT = 40000 + process.pid % 9000, WORKER = PORT + 9001, BAD = PORT + 9002, PASSWORD = 'correct horse battery'
-const modules = loadAll(process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../../../lazysec-modules')), nginx = modules.find(m => m.name === 'nginx')!
+const MODULES = process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../../../lazysec-modules'), modules = loadAll(MODULES), nginx = modules.find(m => m.name === 'nginx')!
 const store = new Store(':memory:'), engine = new Engine(modules, store), full = addKey(keyFile, 'mac', 'write'), phone = addKey(keyFile, 'phone', 'block'), read = addKey(keyFile, 'tv', 'read')
 let app: App, worker: Api, token = ''
 const start = () => new App(new Vault(file), { port: PORT, web })
-const startWorker = () => new Api(engine, store, new Keys(keyFile), WORKER, 'web-1', false)
+const startWorker = () => { const api = new Api(engine, store, new Keys(keyFile), WORKER, 'web-1', false); api.catalog = new Catalog(MODULES, '/none', store, undefined, () => 'seen'); return api }
 beforeAll(() => { mkdirSync(web); writeFileSync(join(web, 'index.html'), '<title>page</title>'); writeFileSync(join(temp, 'secret.js'), 'no'); worker = startWorker(); app = start() })
 afterAll(() => { app.close(); worker.close(); store.close(); rmSync(temp, { recursive: true, force: true }) })
 
@@ -124,7 +125,10 @@ describe('three levels', () => {
     expect((await call(`/api/servers/${id()}/limit`, { id: limit.id, count: 7, within: 60 })).status).toBe(200); expect((await json(call(`/api/servers/${id()}/limits`)))[0]).toMatchObject({ count: 7, within: 60 })
     expect((await call(`/api/servers/${id()}/allow`, { ip: '203.0.113.0/24', name: 'office' })).status).toBe(200)
     const a = await json(call(`/api/servers/${id()}/allowed`)); expect(a[0]).toMatchObject({ ip: '203.0.113.0/24', by: 'mac' }); expect((await call(`/api/servers/${id()}/disallow`, { id: a[0].id })).status).toBe(200)
-    expect((await json(call(`/api/servers/${id()}/changes`))).length).toBe(4)
+    expect((await json(call(`/api/servers/${id()}/changes`))).length).toBe(4) // before the modules
+    expect((await json(call(`/api/servers/${id()}/modules`))).map((m: any) => [m.name, m.state])).toEqual([['nginx', 'on'], ['ssh', 'on']])
+    expect((await call(`/api/servers/${id()}/module`, { id: 'nginx', on: false })).status).toBe(200); expect((await json(call(`/api/servers/${id()}/rules`))).every((r: any) => r.module === 'ssh')).toBe(true); expect((await call(`/api/servers/${id()}/module`, { id: 'nginx', on: true })).status).toBe(200)
+    expect((await call(`/api/servers/${id()}/module`, { id: 'mysql', on: true })).status).toBe(404); expect((await call(`/api/servers/${id()}/module`, { id: 'nginx', on: 'yes' })).status).toBe(400)
     for (const bad of [{ id: '../keys', action: 'off' }, { id: rule.id, action: 'run' }]) expect((await call(`/api/servers/${id()}/rule`, bad)).status).toBe(400)
     expect((await call(`/api/servers/${id()}/openapi`)).status).toBe(404)
   })

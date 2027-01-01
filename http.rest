@@ -38,6 +38,17 @@ Content-Type: application/json
 DELETE {{server}}/v1/blocks/203.0.113.9
 Authorization: Bearer {{key}}
 
+### Modules: what is on, and what this server could use
+GET {{server}}/v1/modules
+Authorization: Bearer {{key}}
+
+### Switch a module on or off
+PATCH {{server}}/v1/modules/nginx
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "on": true }
+
 ### Rules, with how often each matched in 24 hours
 GET {{server}}/v1/rules
 Authorization: Bearer {{key}}

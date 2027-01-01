@@ -3,7 +3,7 @@ import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 
-export const API = { major: 1, minor: 3 } as const
+export const API = { major: 1, minor: 4 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -37,6 +37,15 @@ export type Decision = {
 }
 export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; alert: boolean; today: number }
 export type Limit = { id: string; module: string; explain: string; count: number; within: number; original: { count: number; within: number } }
+/** suggested: this server seems to have it, but nobody switched it on. missing: nothing found for it. broken: a module of your own with a mistake. */
+export type ModuleInfo = {
+  name: string; description: string; state: 'on' | 'off' | 'suggested' | 'missing' | 'broken'; found: string; own: boolean; rules: number; today: number
+  /** It also remembers who logged in, so that they are not blocked. */
+  protects: boolean
+  /** Chosen in config.toml, so it cannot be changed from elsewhere. */
+  fixed: boolean
+  text: string
+}
 export type Allowed = { id: number; ip: string; name: string; at: number; by: string }
 export type Change = { id: number; at: number; by: string; what: string }
 
@@ -92,6 +101,11 @@ export const ROUTES = {
   rule: {
     method: 'PATCH', path: '/v1/rules/{id}', right: 'write', summary: 'Change what a rule does', parameters: [ID],
     body: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } },
+  },
+  modules: { method: 'GET', path: '/v1/modules', right: 'read', summary: 'Modules: what is switched on, and what this server could use', answer: list(object({ name: text, description: text, state: text, found: text, own: { type: 'boolean' }, rules: number, today: number, protects: { type: 'boolean' }, fixed: { type: 'boolean' }, text })) },
+  module: {
+    method: 'PATCH', path: '/v1/modules/{id}', right: 'write', summary: 'Switch a module on or off. New ones can only be added on the server itself', parameters: [ID],
+    body: { type: 'object', required: ['on'], properties: { on: { type: 'boolean' } } },
   },
   limits: { method: 'GET', path: '/v1/limits', right: 'read', summary: 'How many events in how many seconds are too many', answer: list(object({ id: text, module: text, explain: text, count: number, within: number })) },
   limit: {

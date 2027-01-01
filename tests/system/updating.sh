@@ -1,22 +1,6 @@
 #!/bin/bash
 # Runs inside the disposable container: installing, updating and going back, with real signatures from a local "release page".
-set -Eeuo pipefail; trap 'echo "FAILED updating.sh line $LINENO: $BASH_COMMAND"; cat /tmp/out 2>/dev/null | tail -20; cat /var/lib/lazysec-update/state.json; journalctl -u lazysec-update -u lazysec-worker -n 60 --no-pager -o short-precise | cut -c1-300; systemctl status lazysec-update.path lazysec-update.service --no-pager | head -40; ls -la /var/lib/lazysec; date' ERR
-ok() { echo "ok $*"; }
-not() { if "$@" >/dev/null 2>&1; then echo "should have failed: $*"; return 1; fi; }
-[ -e /etc/disposable ] || { echo "only in the test container"; exit 1; }
-until systemctl is-active -q nginx ssh; do systemctl start nginx ssh || true; sleep .3; done
-W=/srv/release; mkdir -p $W /srv/pack; cp /packages/key /packages/other /srv/; chmod 600 /srv/key /srv/other
-(cd $W; exec python3 -m http.server 8099 --bind 127.0.0.1 >/srv/requests 2>&1) & disown
-P="lazysec-worker-linux-$ARCH.tar.gz"; cp /packages/install-worker.sh $W/; HAVE=$(tar -xzOf "/packages/$P" lazysec-worker/lazysec-worker >/srv/w; chmod +x /srv/w; /srv/w version)
-ago() { date -u -d "$1 ago" +%Y-%m-%dT%H:%M:%SZ; }
-release() { # VERSION PACKAGE AGE URGENT [KEY] [PURPOSE]
-  cp "$2" $W/$P; printf 'lazysec-release 1\nversion %s\ndate %s\nurgent %s\n%s  %s\n' "$1" "$(ago "$3")" "$4" "$(sha256sum <"$W/$P" | cut -d' ' -f1)" $P >$W/release.txt
-  rm -f $W/release.txt.sig; ssh-keygen -q -Y sign -f "/srv/${5:-key}" -n "${6:-lazysec-release}" $W/release.txt 2>/dev/null
-}
-install_it() { curl -fsSL http://127.0.0.1:8099/install-worker.sh >/srv/i; bash -c "$(cat /srv/i)" -- "$@" >/tmp/out 2>&1; }
-runs() { [ "$(lazysec-worker version)" = "$1" ] && readlink "/proc/$(systemctl show -p MainPID --value lazysec-worker)/exe" | grep -q "/$1/"; }
-state() { grep -q "$1" /var/lib/lazysec-update/state.json; }
-timer() { systemctl start lazysec-update.service; }
+. /src/tests/system/release-page.sh
 
 release "$HAVE" "/packages/$P" '1 minute' no other; not install_it --yes; release "$HAVE" "/packages/$P" '1 minute' no key file; not install_it --yes
 release "$HAVE" "/packages/$P" '1 minute' no; echo x >>$W/$P; not install_it --yes; release "$HAVE" "/packages/$P" '1 minute' no; sed -i 's/urgent no/urgent yes/' $W/release.txt; not install_it --yes
@@ -42,7 +26,6 @@ curl -fsS http://127.0.0.1:8099/install-worker.sh >/srv/i; python3 /srv/answer.p
 grep -q '^blocking = false' /etc/lazysec/config.toml; grep -q '^updates = "on"' /etc/lazysec/config.toml; runs "$HAVE"; systemctl is-enabled -q lazysec-worker lazysec-update.timer lazysec-update.path; not ls -d /usr/local/lib/lazysec/download-*
 ok "the install command asks its questions, and follows the answers"
 
-api() { curl -sS -m 8 -H "Authorization: Bearer $KEY" "http://127.0.0.1:9119$1" "${@:2}"; }
 sleep 1.5; api /v1/hello | grep -q "\"worker\":\"$HAVE\""; echo '# my note' >>/etc/lazysec/config.toml
 N="/packages/next/$P"; release 9.0.1 "$N" '23 hours' no; timer; runs "$HAVE"; state '"state":"waiting"'; api /v1/status | grep -q '"available":"9.0.1"'
 lazysec-worker update --auto off >/dev/null; release 9.0.1 "$N" '25 hours' yes; : >/srv/requests; timer; runs "$HAVE"; not grep -q GET /srv/requests

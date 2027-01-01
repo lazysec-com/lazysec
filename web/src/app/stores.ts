@@ -23,6 +23,7 @@ export const Servers = signalStore({ providedIn: 'root' },
 export const Meanings = signalStore({ providedIn: 'root' },
   withState({ rules: {} as Record<string, Record<string, Rule>> }),
   withMethods(s => ({
+    /** After a change in what a server has. */
     async load(id: string) { try { const list = await get<Rule[]>(`/api/servers/${id}/rules`); patchState(s, { rules: { ...s.rules(), [id]: Object.fromEntries(list.map(r => [r.id, r])) } }) } catch {} },
     /** The clearest first: what may block says more than what is only watched. */
     of(e: Seen): string[] {

@@ -30,6 +30,7 @@ describe('releases', () => {
     const sign = (key: string, purpose: string) => { rmSync(join(f, 't.sig'), { force: true }); Bun.spawnSync(['ssh-keygen', '-q', '-Y', 'sign', '-f', join(f, key), '-n', purpose, join(f, 't')]); return readFileSync(join(f, 't.sig')) }
     const text = Buffer.from(good), right = sign('a', 'lazysec-release')
     await verify(text, right, f, signers)
+    await verify(text, sign('a', 'lazysec-modules'), f, signers.replace('release"', 'release,lazysec-modules"'), 'lazysec-modules'); expect(() => readRelease(good, 'lazysec-modules')).toThrow()
     for (const [t, s, k] of [[text, sign('b', 'lazysec-release'), signers], [text, sign('a', 'file'), signers], [Buffer.from(good + ' '), right, signers], [text, Buffer.from('x'), signers], [text, right, '']] as const) expect(verify(t, s, f, k)).rejects.toThrow('not valid')
   })
   test('changing a setting leaves the rest alone', () => {

@@ -1,12 +1,12 @@
 import { DatePipe } from '@angular/common'
-import { Component, computed, effect, inject, input, signal, viewChild } from '@angular/core'
+import { Component, computed, effect, ElementRef, inject, input, signal, viewChild } from '@angular/core'
 import { Router, RouterLink } from '@angular/router'
 import { HlmBadge } from '@spartan-ng/helm/badge'
 import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmCard } from '@spartan-ng/helm/card'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
-import { get, send, type Allowed, type Change, type Decision, type Limit, type Rule, type State } from './api.ts'
+import { get, send, type Allowed, type Change, type Decision, type Limit, type ModuleInfo, type Rule, type State } from './api.ts'
 import { Block } from './block.ts'
 import { Blocks, Events, Meanings, say, Servers } from './stores.ts'
 
@@ -144,7 +144,7 @@ export class ServerList {
         <button hlmBtn variant="destructive" (click)="gone.showModal()">Remove</button>
       </header>
       <p class="mb-4 text-sm text-muted-foreground">{{ s.address }}:{{ s.port }} · {{ s.state === 'online' ? 'worker ' + s.worker + ' · updates: ' + s.updates : s.text || s.state }}</p>
-      <nav class="mb-4 flex gap-1 overflow-x-auto" aria-label="Parts">@for (t of TABS; track t[0]) { <button hlmBtn [variant]="tab() === t[0] ? 'secondary' : 'ghost'" [attr.aria-pressed]="tab() === t[0]" (click)="tab.set(t[0])">{{ t[1] }}</button> }</nav>
+      <nav class="mb-4 flex gap-1 overflow-x-auto" aria-label="Parts">@for (t of tabs(); track t[0]) { <button hlmBtn [variant]="tab() === t[0] ? 'secondary' : 'ghost'" [attr.aria-pressed]="tab() === t[0]" (click)="tab.set(t[0])">{{ t[1] }}</button> }</nav>
       @if (note()) { <p role="status" class="mb-3 text-sm text-good">{{ note() }}</p> }
       @if (problem()) { <p role="alert" class="mb-3 text-sm text-destructive">{{ problem() }}</p> }
       @if (tab() === 'allowed' && can('allow')) {
@@ -153,6 +153,12 @@ export class ServerList {
       }
       <ul class="divide-y rounded-xl border bg-card text-sm empty:hidden">
         @switch (tab()) {
+          @case ('modules') { @for (m of modules(); track m.name) {
+            <li class="flex items-center gap-3 px-3 py-3"><div class="min-w-0 flex-1">
+              <p class="flex flex-wrap items-center gap-2"><b class="font-medium">{{ m.name }}</b>@if (m.state !== 'on' && m.state !== 'off') { <span hlmBadge [variant]="m.state === 'broken' ? 'destructive' : 'secondary'">{{ MODULE[m.state] }}</span> }@if (m.own) { <span hlmBadge variant="outline">your own</span> }</p>
+              <p class="mt-0.5 break-words">{{ m.text || m.description }}</p>
+              <p class="mt-0.5 text-xs break-all text-muted-foreground">{{ m.found || (m.state === 'broken' ? '' : 'Nothing found for it on this server') }}@if (m.state === 'on') { · {{ m.rules }} rules · {{ m.today }} in 24 hours }</p></div>
+              @if (m.state !== 'broken') { @if (can('module') && !m.fixed) { <button hlmBtn [variant]="m.state === 'on' ? 'outline' : m.state === 'suggested' ? 'default' : 'outline'" size="sm" (click)="m.state === 'on' ? ask(m) : change('module', { id: m.name, on: true }, m.name + ' is on. It reads what happens from now on.')">{{ m.state === 'on' ? 'Turn off' : 'Turn on' }}</button> } @else { <span hlmBadge variant="secondary">{{ m.state === 'on' ? 'on' : 'off' }}</span> } }</li> } }
           @case ('rules') { @for (r of rules(); track r.id) {
             <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p class="break-words">{{ r.explain }}</p><p class="text-xs text-muted-foreground">{{ r.id }} · {{ r.today }} in 24 hours</p></div>
               @if (can('rule')) { <select [attr.aria-label]="'What ' + r.id + ' does'" (change)="change('rule', { id: r.id, action: val($event) }, r.id + ' is changed.')">@for (a of ACTIONS; track a[0]) { <option [value]="a[0]" [selected]="a[0] === r.action">{{ a[1] }}{{ a[0] === r.original ? ' (original)' : '' }}</option> }</select> } @else { <span hlmBadge variant="secondary">{{ r.action }}</span> }</li> } }
@@ -167,6 +173,10 @@ export class ServerList {
           @case ('changes') { @for (c of changes(); track c.id) { <li class="px-3 py-2.5"><p class="break-words">{{ c.what }}</p><p class="text-xs text-muted-foreground">{{ c.by }}, {{ c.at | date: 'MMM d, HH:mm' }}</p></li> } }
         }
       </ul>
+      @if (tab() === 'modules' && loaded()) { <p class="mt-3 text-sm text-muted-foreground">{{ modules()[0]?.fixed ? 'This server chooses its modules in config.toml.' : 'A module knows one kind of log and its attacks. If a server gets something new, its module is suggested here, never turned on by itself.' }}</p> }
+      <dialog #off aria-labelledby="off-title">@if (leaving(); as m) { <h2 id="off-title" class="text-base font-medium">Turn off {{ m.name }}?</h2><p class="mt-2 text-sm text-muted-foreground">Its attacks are no longer seen or blocked on {{ s.name }}. Blocks that run now stay.</p>
+        @if (m.protects) { <p class="mt-2 text-sm text-destructive">This module also remembers who logged in, so that you are never blocked by mistake. Without it, add your own address under “Never blocked”.</p> }
+        <div class="mt-5 flex justify-end gap-2"><button hlmBtn variant="ghost" (click)="off.close()">Cancel</button><button hlmBtn variant="destructive" (click)="off.close(); change('module', { id: m.name, on: false }, m.name + ' is off.')">Turn off</button></div> }</dialog>
       @if (loaded() && empty()) { <p class="rounded-xl border border-dashed p-8 text-center text-muted-foreground">Nothing here yet.</p> }
       <dialog #gone aria-labelledby="gone-title"><h2 id="gone-title" class="text-base font-medium">Remove {{ s.name }}?</h2><p class="mt-2 text-sm text-muted-foreground">Only from this list. The server stays protected, and its key still works until you remove it there.</p>
         <div class="mt-5 flex justify-end gap-2"><button hlmBtn variant="ghost" (click)="gone.close()">Cancel</button><button hlmBtn variant="destructive" (click)="gone.close(); drop()">Remove</button></div></dialog>
@@ -177,9 +187,13 @@ export class OneServer {
   private servers = inject(Servers); private router = inject(Router)
   protected server = computed(() => this.servers.list().find(s => s.id === this.id()))
   private online = computed(() => this.server()?.state === 'online')
-  protected tab = signal<'rules' | 'limits' | 'allowed' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
+  protected tab = signal<'modules' | 'rules' | 'limits' | 'allowed' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
+  protected modules = signal<ModuleInfo[]>([]); protected leaving = signal<ModuleInfo | undefined>(undefined); private off = viewChild<ElementRef<HTMLDialogElement>>('off'); private meanings = inject(Meanings)
+  protected MODULE: Record<string, string> = { suggested: 'suggested', missing: 'not found here', broken: 'has a mistake' }
   protected rules = signal<Rule[]>([]); protected limits = signal<Limit[]>([]); protected allowed = signal<Allowed[]>([]); protected changes = signal<Change[]>([])
-  protected TABS = [['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['changes', 'Changes']] as const
+  private ALL = [['modules', 'Modules'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['changes', 'Changes']] as const
+  /** Workers before 0.5 have no list of modules. */
+  protected tabs = computed(() => this.ALL.filter(t => t[0] !== 'modules' || this.can('modules')))
   protected ACTIONS = [['block', 'Block'], ['watch', 'Only watch'], ['off', 'Off']] as const
   protected LEVEL = LEVEL; protected val = value
   protected empty = computed(() => !this[this.tab()]().length)
@@ -191,7 +205,8 @@ export class OneServer {
   }
   protected async change(what: string, body: unknown, done: string) {
     this.problem.set(''); this.note.set('')
-    try { await send(`/api/servers/${this.id()}/${what}`, body); await this.load(); this.note.set(done) } catch (e) { await this.load(); this.problem.set(say(e)) }
+    try { await send(`/api/servers/${this.id()}/${what}`, body); if (what === 'module') void this.meanings.load(this.id()); await this.load(); this.note.set(done) } catch (e) { await this.load(); this.problem.set(say(e)) }
   }
+  protected ask(m: ModuleInfo) { this.leaving.set(m); this.off()?.nativeElement.showModal() }
   protected async drop() { try { await send(`/api/servers/${this.id()}`, undefined, 'DELETE'); void this.router.navigateByUrl('/servers') } catch (e) { this.problem.set(say(e)) } }
 }

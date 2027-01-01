@@ -47,6 +47,24 @@ curl -N -H "Authorization: Bearer $LAZYSEC_KEY" http://SERVER:9119/v1/events/liv
 
 `/v1/openapi.json` describes all of it, for Swagger and similar tools.
 
+### Modules
+
+A module knows one kind of log and its attacks. At the first start, the worker switches on the ones it finds a use for. If the server gets something new later, its module is only suggested. Switch them in the interface, or:
+
+```
+sudo lazysec-worker modules                       # what is on, and what this server could use
+sudo lazysec-worker module on nginx               # or off
+```
+
+Official modules get their own signed updates, in the same way as the worker.
+
+You can add one of your own, only on the server itself. It is tested with its samples first, starts switched off, and only watches until you change its rules:
+
+```
+sudo lazysec-worker module add ./my-module        # a folder with module.toml, rules.toml and samples.toml
+sudo lazysec-worker module remove my-module
+```
+
 ### Blocking
 
 Without it, you see what it would block. If you are not sure yet, answer no during the installation, look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
@@ -72,7 +90,7 @@ blocking = true           # false if left out: only watch
 name = "web-1"            # shown to the interface
 port = 9119
 tailscale = true          # false: only on the server itself
-modules = ["nginx", "ssh"]  # all installed ones if left out
+modules = ["nginx", "ssh"]  # only these; they can then not be switched elsewhere
 keep_days = 30
 updates = "on"            # "off", or "early": do not wait a day
 ```
@@ -86,7 +104,7 @@ bun run check       # types
 bun run test        # parts and API
 bun run modules     # the samples of all modules
 bash tests/system/run.sh debian:12   # the built worker with real systemd, Nginx, SSH, firewall and updates, in containers (needs Docker)
-bash tests/release.sh                # the release script, with a stand-in for GitHub
+bash tests/release.sh                # the release script, with a stand-in for GitHub; modules-release.sh does the same for the modules
 bash build-worker.sh                 # dist/: unpack it on a server, then: sudo ./lazysec-worker/lazysec-worker install
 ```
 
@@ -110,7 +128,7 @@ sudo lazysec-worker key add mac --block    # or --read, or --write for full acce
 |---|---|
 | `--read` | Only look |
 | `--block` | Also block and unblock |
-| `--write` | Also change rules, limits and allowed addresses, and start an update |
+| `--write` | Also switch modules, change rules, limits and allowed addresses, and start an update |
 
 To open it from your other devices over Tailscale, which already encrypts:
 

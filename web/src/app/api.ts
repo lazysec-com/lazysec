@@ -1,7 +1,7 @@
 /** Everything the page asks from lazysec on this computer. */
-import type { Allowed, Change, Decision, Event, Limit, Rule } from '../../../packages/api/src/index.ts'
+import type { Allowed, Change, Decision, Event, Limit, ModuleInfo, Rule } from '../../../packages/api/src/index.ts'
 import type { News, Seen, State } from '../../../packages/app/src/messages.ts'
-export type { Allowed, Change, Decision, Event, Limit, News, Rule, Seen, State }
+export type { Allowed, Change, Decision, Event, Limit, ModuleInfo, News, Rule, Seen, State }
 
 export type Start = { new: boolean; here: boolean; session: boolean; locked: boolean; shortest: number; page: string }
 export type Answer = { server: string; ok: boolean; text: string }

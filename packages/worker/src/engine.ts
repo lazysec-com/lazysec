@@ -13,8 +13,8 @@ export const SEARCH_ENGINE = 'a search engine: '
 type Counter = { times: number[]; values: string[] }
 
 export class Engine {
-  rules: Map<string, RuleKind>
-  limits: Map<string, LimitKind>
+  rules = new Map<string, RuleKind>()
+  limits = new Map<string, LimitKind>()
   actions = new Map<string, Action>()
   changedLimits = new Map<string, { count: number; within: number }>()
   allowed: Net[] = []
@@ -25,7 +25,12 @@ export class Engine {
   decided: ((d: Decision & { address: string }) => void) | undefined
   private fresh: (Decision & { address: string })[] = []
 
-  constructor(readonly modules: Module[], readonly store: Store, private own: () => Net[] = () => [], readonly mode: 'watch' | 'block' = 'watch') {
+  constructor(public modules: Module[], readonly store: Store, private own: () => Net[] = () => [], readonly mode: 'watch' | 'block' = 'watch') {
+    this.use(modules)
+  }
+  /** Which modules are switched on. */
+  use(modules: Module[]) {
+    this.modules = modules
     this.rules = new Map(modules.flatMap(m => m.rules).map(r => [r.id, r]))
     this.limits = new Map(modules.flatMap(m => m.limits).map(l => [l.id, l]))
     this.reload()

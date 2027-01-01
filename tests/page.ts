@@ -7,6 +7,7 @@ import { writeInvite, type Right } from '../packages/api/src/index.ts'
 import { App } from '../packages/app/src/server.ts'
 import { Vault } from '../packages/app/src/vault.ts'
 import { Blocker } from '../packages/worker/src/blocker.ts'
+import { Catalog } from '../packages/worker/src/catalog.ts'
 import { Engine } from '../packages/worker/src/engine.ts'
 import { Firewall } from '../packages/worker/src/firewall.ts'
 import { addKey, Keys } from '../packages/worker/src/keys.ts'
@@ -15,12 +16,14 @@ import { Api } from '../packages/worker/src/server.ts'
 import { Store } from '../packages/worker/src/store.ts'
 
 const pictures = process.argv.slice(2).find(a => !a.startsWith('--')), PORT = 21000 + process.pid % 9000, PASSWORD = 'correct horse battery'
-const temp = mkdtempSync(join(tmpdir(), 'lazysec-page-')), all = loadAll(process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../lazysec-modules')), nginx = all.find(m => m.name === 'nginx')!
+const temp = mkdtempSync(join(tmpdir(), 'lazysec-page-')), MODULES = process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../lazysec-modules'), all = loadAll(MODULES), nginx = all.find(m => m.name === 'nginx')!
 const chrome = [process.env.CHROME ?? '', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync)
 if (!chrome) throw new Error('There is no Chrome here. Set CHROME')
 class Fake extends Firewall { override add = async () => true; override remove = async () => true; override sync = async () => true; override clear = async () => true }
+let looks = false // what the servers have besides Nginx
 const server = (name: string, mode: 'block' | 'watch', right: Right, port: number) => {
   const store = new Store(':memory:'), engine = new Engine(all, store, () => [], mode), file = join(temp, name), key = addKey(file, 'page', right), api = new Api(engine, store, new Keys(file), port, name, false)
+  api.catalog = new Catalog(MODULES, '/none', store, undefined, m => m.name === 'nginx' || looks ? `${m.name} is running` : '')
   api.blocker = new Blocker(engine, store, new Fake(port, '/none'), async () => undefined)
   return { api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [01/Jan/2027:10:00:00 +0000] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now())), close: () => { api.blocker!.close(); api.close(); store.close() } }
 }
@@ -71,6 +74,7 @@ try {
   await step('full access changes a rule and the allowed list; read access shows no buttons', async () => {
     await press('Servers'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-1')).click()`); await sees('in 24 hours'); await wide('Rules'); await picture('rules')
     await js(`(() => { const s = document.querySelector('main select'); s.value = 'off'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`); await sees('is changed.')
+    looks = true; await press('Modules'); await sees('ssh is running'); await sees('suggested'); await wide('Modules'); await picture('modules'); await press('Turn on'); await sees('It reads what happens from now on'); await js(`[...document.querySelectorAll('main li')].find(l => l.innerText.includes('ssh')).querySelector('button').click()`); await sees('remembers who logged in', open); await press('Turn off', open); await sees('ssh is off.')
     await press('Limits'); await sees('seconds'); await wide('Limits'); await press('Never blocked'); await sees('Nothing here yet'); await fill('input[aria-label="Address or network"]', '203.0.113.0/24'); await fill('input[aria-label="Name"]', 'office'); await press('Never block'); await sees('by page')
     await press('Changes'); await sees('allowed 203.0.113.0/24'); await js('history.back()'); await sees('Read access'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-2')).click()`); await sees('in 24 hours'); if (await js('document.querySelectorAll("main select").length')) throw new Error('a read key shows choices')
   })

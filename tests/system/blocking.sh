@@ -12,7 +12,7 @@ N
 systemctl restart nginx; until [ "$(curl -s localhost)" = hi ]; do sleep .2; done
 # "out" is the internet with several visitors, "app" a container with a published port.
 ip netns add out; ip link add v0 type veth peer name v1 netns out; ip addr add 203.0.113.1/24 dev v0; ip addr add 2001:db8:5::1/64 dev v0 nodad; ip link set v0 up
-ip -n out link set lo up; ip -n out link set v1 up; for a in 9 10 11 50 60; do ip -n out addr add 203.0.113.$a/24 dev v1; done
+ip -n out link set lo up; ip -n out link set v1 up; for a in 9 10 11 50 51 60; do ip -n out addr add 203.0.113.$a/24 dev v1; done
 ip -n out addr add 2001:db8:5::2/64 dev v1 nodad; for a in 9 77; do ip -n out addr add 2001:db8:66::$a/64 dev v1 nodad; done; ip route add 2001:db8:66::/64 via 2001:db8:5::2
 ip -n out route add default via 203.0.113.1
 ip netns add app; ip link add a0 type veth peer name a1 netns app; ip addr add 172.30.9.1/24 dev a0; ip link set a0 up; ip -n app addr add 172.30.9.2/24 dev a1; ip -n app link set a1 up; ip -n app route add default via 172.30.9.1
@@ -49,6 +49,10 @@ scan 203.0.113.50; until_has /v1/decisions '"ip":"203.0.113.50"[^}]*"state":"spa
 for n in 1 2 3; do for i in 1 2 3 4; do (trap - ERR; login 203.0.113.11 wrong "guess$n$i" 2>/dev/null) & p[i]=$!; done; for i in 1 2 3 4; do wait "${p[i]}" || true; done; done
 until_has /v1/blocks '"ip":"203.0.113.11"'; sleep .5; not login 203.0.113.11 right-password deploy
 ok "who logged in over SSH, also before the installation, is not locked out; who guesses passwords is"
+
+lazysec-worker module off ssh >/dev/null; sleep 2; login 203.0.113.51 right-password deploy; lazysec-worker module on ssh >/dev/null; sleep 3
+scan 203.0.113.51; until_has /v1/decisions '"ip":"203.0.113.51"[^}]*"state":"spared"[^}]*logged in over SSH'; [ "$(from 203.0.113.51 /)" = hi ]
+ok "who logged in while the ssh module was off is not locked out once it is on again"
 
 api /v1/blocks -d '{"ip":"127.0.0.1"}' | grep -q 'Not blocked'; api /v1/blocks -d '{"ip":"203.0.113.1","force":true}' | grep -q 'address of this server'; api /v1/blocks -d '{"ip":"2001:db8:5::2","force":true}' | grep -q 'address of this server'
 api /v1/blocks -d '{"ip":"203.0.113.50"}' | grep -q 'force'; api /v1/blocks -d '{"ip":"203.0.113.60","hours":1,"reason":"test"}' | grep -q '"ok":true'; not from 203.0.113.60 /

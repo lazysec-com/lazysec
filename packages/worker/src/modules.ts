@@ -11,7 +11,9 @@ export type EventKind = { name: string; pattern: RegExp; types: Record<string, '
 export type Test = { field: string; match: RegExp | Set<string> }
 export type LimitKind = { id: string; module: string; count: number; within: number; distinct: string | null; explain: string }
 export type RuleKind = { id: string; module: string; events: Set<string>; where: Test[]; unless: Test[]; limit: string | null; firstTime: string[]; action: Action; alert: boolean; explain: string }
-export type Module = { name: string; description: string; sources: Source[]; events: EventKind[]; limits: LimitKind[]; rules: RuleKind[] }
+/** How a module finds out if a server has what it is for. `on`: may be switched on by itself at the first start. */
+export type Detect = { services: string[]; files: string[]; on: boolean }
+export type Module = { name: string; description: string; detect: Detect; sources: Source[]; events: EventKind[]; limits: LimitKind[]; rules: RuleKind[] }
 
 type Table = Record<string, unknown>
 const ID = /^[a-z][a-z0-9-]{0,59}$/, NAME = /^[a-z][a-z0-9_]{0,29}$/
@@ -72,11 +74,15 @@ const tables = (t: Table, key: string, file: string): Table[] => {
 
 export function loadModule(folder: string): Module {
   const file = join(folder, 'module.toml'), head = toml(file)
-  const top = new Reader(head, file, ['format', 'name', 'needs_worker', 'description', 'source', 'event'])
+  const top = new Reader(head, file, ['format', 'name', 'needs_worker', 'description', 'detect', 'source', 'event'])
   if (head.format !== FORMAT) throw new Error(`${file}: format ${head.format} needs another worker version`)
   const name = top.text('name', ID)
   const needs = top.text('needs_worker', /^[0-9]+\.[0-9]+$/).split('.').map(Number), have = VERSION.split('.').map(Number)
   if (needs[0]! > have[0]! || (needs[0] === have[0] && needs[1]! > have[1]!)) throw new Error(`${file}: this module needs worker ${needs.join('.')}, this is ${VERSION}`)
+  if (head.detect !== undefined && (typeof head.detect !== 'object' || !head.detect || Array.isArray(head.detect))) throw new Error(`${file}: "detect" must be written as [detect]`)
+  const d = new Reader((head.detect ?? {}) as Table, `${file}, detect`, ['services', 'files', 'default'])
+  const detect: Detect = { services: d.list('services', /^[A-Za-z0-9@_.-]+\.service$/, []), files: d.list('files', /^\/(etc|run|usr|var\/lib)\/[A-Za-z0-9_.@\/-]+$/, []), on: d.text('default', /^(on|suggest)$/, 'suggest') === 'on' }
+  if (detect.files.some(f => f.split('/').includes('..'))) throw new Error(`${file}: files may not contain ..`)
   const sources = tables(head, 'source', file).map((t): Source => {
     const r = new Reader(t, `${file}, source`, ['type', 'paths', 'units', 'programs']), type = r.text('type', /^(file|journal)$/)
     if (type === 'file') {
@@ -114,7 +120,7 @@ export function loadModule(folder: string): Module {
     if (rule.limit && !limits.some(l => l.id === rule.limit)) throw new Error(`${ruleFile}, rule ${rule.id}: there is no limit "${rule.limit}"`)
     return rule
   })
-  return { name, description: top.text('description'), sources, events, limits, rules }
+  return { name, description: top.text('description'), detect, sources, events, limits, rules }
 }
 
 export function loadAll(folder: string, only?: string[]): Module[] {
