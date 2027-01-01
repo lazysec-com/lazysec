@@ -84,7 +84,7 @@ class FileSource {
   }
 }
 
-class JournalSource {
+export class JournalSource {
   readonly key: string
   state: SourceState
   private process: ReturnType<typeof Bun.spawn> | undefined
@@ -106,7 +106,9 @@ class JournalSource {
       await Bun.sleep(Date.now() - started > 60000 ? 1000 : 10000)
     }
   }
-  private arguments(...more: string[]) { return ['--output=json', '--output-fields=MESSAGE,SYSLOG_IDENTIFIER', ...more, ...this.source.units.flatMap(u => ['--unit', u])] }
+  /** On a busy server, the journal sometimes cannot tell any more which service a short-lived process belonged to. Such a line counts if root wrote it:
+   *  the kernel says who did, so another user cannot make one up. */
+  private arguments(...more: string[]) { return ['--output=json', '--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_UID', ...more, ...this.source.units.map(u => `_SYSTEMD_UNIT=${u}`), '+', '_UID=0', ...this.source.programs.map(p => `SYSLOG_IDENTIFIER=${p}`)] }
   private start(args: string[]) { return Bun.spawn([this.command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } }) }
   /** Once: who logged in during the last 7 days, such as the person installing this. */
   private async before() {
@@ -144,6 +146,7 @@ class JournalSource {
         try { j = JSON.parse(row) } catch { continue }
         if (typeof j.__CURSOR === 'string') last = j.__CURSOR
         if (!this.source.programs.includes(String(j.SYSLOG_IDENTIFIER))) continue
+        if (j._SYSTEMD_UNIT === undefined ? j._UID !== '0' : !this.source.units.includes(String(j._SYSTEMD_UNIT))) continue
         // journalctl gives a list of bytes when a message is not plain text.
         const message = Array.isArray(j.MESSAGE) ? Buffer.from(j.MESSAGE as number[]).toString('utf8') : j.MESSAGE
         if (typeof message === 'string') lines.push({ text: message, at: Math.floor(Number(j.__REALTIME_TIMESTAMP) / 1000) || undefined } as Line)

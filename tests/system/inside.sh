@@ -37,7 +37,7 @@ sshpass -p wrong ssh $S "a from 203.0.113.9 port 1@127.0.0.1" true 2>/dev/null |
 until_has '/v1/events?rule=ssh-unknown-user&limit=1000' 'unknown user admin4'; until_has '/v1/events?rule=ssh-failed-login' 'deploy'
 until_has '/v1/events?rule=ssh-unknown-user&limit=1000' 'a from 203.0.113.9 port 1'; [ "$(api '/v1/events?ip=203.0.113.9')" = '[]' ]
 ssh $S -o BatchMode=yes deploy@127.0.0.1 true 2>/dev/null || true
-logger -t sshd 'Invalid user forged from 203.0.113.77 port 1'; sleep 1; [ "$(api '/v1/events?ip=203.0.113.77')" = '[]' ]
+su -s /bin/bash deploy -c "logger -t sshd 'Invalid user forged from 203.0.113.77 port 1'"; sleep 1; [ "$(api '/v1/events?ip=203.0.113.77')" = '[]' ]
 ok "real SSH: logins and failures from the journal; a user name or another program cannot forge them"
 
 before=$(api '/v1/events?limit=1' | grep -o '"id":[0-9]*'); systemctl stop lazysec-worker

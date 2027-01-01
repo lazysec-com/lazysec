@@ -59,7 +59,8 @@ export class Live {
   protected find = signal(''); protected only = signal(''); protected grouped = signal(false); protected val = value; private standing = inject(Standing)
   private asked = ''; private soon: ReturnType<typeof setTimeout> | undefined
   constructor() {
-    const again = setInterval(() => void this.ask(), 15000); inject(DestroyRef).onDestroy(() => { clearInterval(again); clearTimeout(this.soon) })
+    // The first answer can be a moment old: look once more.
+    const again = setInterval(() => void this.ask(), 15000), once = setTimeout(() => void this.ask(), 2000); inject(DestroyRef).onDestroy(() => { clearInterval(again); clearTimeout(once); clearTimeout(this.soon) })
     effect(() => { const ips = this.ips(); if (ips !== this.asked) this.soon ??= setTimeout(() => { this.soon = undefined; void this.ask() }, this.asked ? 2000 : 0) })
   }
   private ips = computed(() => [...new Set(this.events.shown().slice(0, 200).map(e => e.ip).filter(Boolean))].sort().join())

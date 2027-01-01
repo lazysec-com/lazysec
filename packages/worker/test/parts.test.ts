@@ -10,7 +10,7 @@ import { loadAll, seconds, type Module } from '../src/modules.ts'
 import { pattern } from '../src/pattern.ts'
 import { readLine } from '../src/read.ts'
 import { testModules } from '../src/samples.ts'
-import { Sources } from '../src/sources.ts'
+import { JournalSource, Sources } from '../src/sources.ts'
 import { Store } from '../src/store.ts'
 
 const MODULES = process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../../../lazysec-modules')
@@ -262,4 +262,14 @@ describe('following a log file', () => {
     expect(existsSync(log)).toBe(true)
     w.sources.close(); await Bun.sleep(250); w.store.close()
   })
+})
+
+test('the journal: a login whose service is unknown counts only if root wrote it', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'lazysec-journal-')), file = join(folder, 'journalctl'), store = new Store(':memory:'), ssh = loadAll(MODULES).find(m => m.name === 'ssh')!, engine = new Engine([ssh], store), got: string[] = []
+  const line = (user: string, more: object) => JSON.stringify({ __CURSOR: 'c', __REALTIME_TIMESTAMP: String(Date.now() * 1000), SYSLOG_IDENTIFIER: 'sshd', MESSAGE: `Invalid user ${user} from 192.0.2.7 port 1`, ...more })
+  const lines = [line('normal', { _SYSTEMD_UNIT: 'ssh.service', _UID: '0' }), line('lost', { _UID: '0' }), line('forged', { _UID: '1000' }), line('nobody', {}), line('elsewhere', { _SYSTEMD_UNIT: 'cron.service', _UID: '0' })]
+  writeFileSync(file, `#!/bin/sh\ncase "$*" in *--follow*) cat <<'X'\n${lines.join('\n')}\nX\nsleep 5;; esac\n`, { mode: 0o755 })
+  const j = new JournalSource(ssh.sources.find(s => s.type === 'journal')! as any, ssh, engine, e => got.push(...e.map(x => x.fields.user!)), file)
+  for (let i = 0; i < 100 && got.length < 2; i++) await Bun.sleep(20)
+  j.close(); store.close(); rmSync(folder, { recursive: true }); expect(got).toEqual(['normal', 'lost'])
 })

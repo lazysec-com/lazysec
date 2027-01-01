@@ -97,8 +97,9 @@ function openStore(folder: string, alsoReads = false): Store {
 /** A line from the terminal that is not shown while it is typed. */
 async function hidden(question: string): Promise<string> {
   const tty = process.stdin.isTTY
-  process.stdout.write(tty ? question : '')
+  // First hide what is typed: a key can be pasted the moment the question appears.
   if (tty) process.stdin.setRawMode(true)
+  process.stdout.write(tty ? question : '')
   let line = ''
   try {
     for await (const part of process.stdin) for (const c of part.toString()) {
