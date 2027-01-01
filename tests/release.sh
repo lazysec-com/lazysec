@@ -10,7 +10,8 @@ cat >"$W/bin/gh" <<'G'
 #!/bin/bash
 echo "$*" >>"$GH/calls"
 case "$1 $2" in
-  'auth status') ;;
+  'auth status') exit 1;; # as with a second, expired account
+  'api repos/lazysec-com/lazysec') [ ! -e "$GH/noaccess" ] || { echo 'HTTP 401' >&2; exit 1; }; echo true;;
   'run list') case "$*" in *check.yml*) cat "$GH/check";; *) echo 7;; esac;;
   'run watch') ;;
   'release view') cat "$GH/isdraft";;
@@ -28,6 +29,7 @@ refuses() { local want=$1; shift; if "$@" >"$W/out" 2>&1; then echo "should have
 refuses 'no signing key' ./release.sh "$V"
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"; echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$W/key.pub")" >install/release-signers
 refuses 'not committed' ./release.sh "$V"; git add -A; git commit -qm key; refuses 'Push first' ./release.sh "$V"; git push -q origin main; git rev-parse HEAD >"$GH/commit"
+touch "$GH/noaccess"; refuses 'cannot publish to' ./release.sh "$V"; rm "$GH/noaccess"
 touch "$GH/old"; refuses 'brew upgrade gh' ./release.sh "$V"; rm "$GH/old"; refuses 'another version' ./release.sh 99.0.0; echo failure >"$GH/check"; refuses 'not green' ./release.sh "$V"; echo success >"$GH/check"
 refuses 'New in' bash -c "echo n | ./release.sh $V"; [ -z "$(git tag)" ]
 ok "stops without a key, a push, the right version, green checks or a yes"

@@ -25,7 +25,8 @@ version=${1:-}; urgent=no; case "${2:-}" in '') ;; --urgent) urgent=yes;; *) fai
 tag="v$version"
 [ -f "$key" ] && [ -s install/release-signers ] || fail "There is no signing key yet: ./release.sh key"
 help=$(gh attestation verify --help 2>&1 || true); [[ "$help" == *--source-digest* && "$help" == *--signer-workflow* ]] || fail "Your GitHub tool is too old or missing: brew upgrade gh"
-gh auth status >/dev/null 2>&1 || fail "Log in to GitHub first: gh auth login"
+# Not "gh auth status": that also fails when another saved account has expired.
+[ "$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null)" = true ] || fail "Your GitHub account cannot publish to $repo. Log in with one that can: gh auth login"
 [ "$(git branch --show-current)" = main ] || fail "You are not on the branch main."
 [ -z "$(git status --porcelain)" ] || fail "There are changes that are not committed."
 git fetch -q --tags origin; commit=$(git rev-parse HEAD)
