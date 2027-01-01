@@ -1,0 +1,8 @@
+[Unit]
+Description=lazysec: looks for updates when the API is asked to
+
+[Path]
+PathExists=/var/lib/lazysec/update-requested
+
+[Install]
+WantedBy=multi-user.target

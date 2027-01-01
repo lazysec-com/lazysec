@@ -1,14 +1,19 @@
 #!/bin/bash
-# The built worker in a disposable container: bash tests/system/run.sh [ubuntu:22.04]
+# The built worker in disposable containers: bash tests/system/run.sh [ubuntu:22.04 [inside blocking updating]]
 set -euo pipefail
-cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"
-modules=$(cd "${LAZYSEC_MODULES:-../lazysec-modules}" && pwd); case "$(docker version --format '{{.Server.Arch}}')" in arm64) arch=arm64;; *) arch=x64;; esac
-docker build -q --build-arg "BASE=$base" -t "$tag" tests/system >/dev/null
-trap 'docker rm -f "$name-inside" "$name-blocking" >/dev/null 2>&1 || true' EXIT
+cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; shift || true; [ $# -gt 0 ] || set -- inside blocking updating; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"; out="$PWD/dist/test-$$"
+case "$(docker version --format '{{.Server.Arch}}')" in arm64) arch=arm64;; *) arch=x64;; esac
+trap 'docker rm -f "$name-inside" "$name-blocking" "$name-updating" >/dev/null 2>&1 || true; rm -rf "${out:?}"' EXIT
+# Two versions with a key made for this test. They get updates from the container itself.
+mkdir -p "$out"; ssh-keygen -q -t ed25519 -N '' -C test -f "$out/key"; ssh-keygen -q -t ed25519 -N '' -C other -f "$out/other"
+echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$out/key.pub")" >"$out/signers"
+export LAZYSEC_SIGNERS="$out/signers" LAZYSEC_URL=http://127.0.0.1:8099
+LAZYSEC_OUT="$out" bash build-worker.sh "linux-$arch" >/dev/null; LAZYSEC_OUT="$out/next" LAZYSEC_VERSION=9.0.1 bash build-worker.sh "linux-$arch" >/dev/null
+for try in 1 2 3; do docker build -q --build-arg "BASE=$base" -t "$tag" tests/system >/dev/null && break; [ $try -lt 3 ] || exit 1; sleep 5; done  # the download can fail
 part() {
-  docker run -d --name "$name-$1" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v "$PWD:/src:ro" -v "$modules:/modules:ro" "$tag" >/dev/null
+  docker run -d --name "$name-$1" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:noexec -v "$PWD:/src:ro" -v "$out:/packages:ro" "$tag" >/dev/null
   docker exec "$name-$1" touch /etc/disposable
   docker exec -e ARCH=$arch "$name-$1" bash "/src/tests/system/$1.sh"
 }
-part inside & one=$!; part blocking & two=$!  # each in its own container
-bad=0; wait $one || bad=1; wait $two || bad=1; exit $bad
+all=(); for p in "$@"; do part "$p" & all+=($!); done  # each in its own container
+bad=0; for p in "${all[@]}"; do wait "$p" || bad=1; done; exit $bad

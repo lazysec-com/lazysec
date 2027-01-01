@@ -27,9 +27,9 @@ login() { ip netns exec out sshpass -p "$2" ssh $S -b "$1" "$3@203.0.113.1" true
 [ "$(from 203.0.113.9 /)" = hi ]; [ "$(from 203.0.113.9 / 203.0.113.1:8080)" = app ]; [ "$(six 2001:db8:66::9 /)" = hi ]
 login 203.0.113.50 right-password deploy  # the owner, before lazysec is installed
 others=$(nft list table ip fakedocker)
-bash /src/install/from-files.sh "/src/dist/lazysec-worker-linux-$ARCH" /modules >/tmp/install; not nft list table inet lazysec
+tar -C /opt -xzf "/packages/lazysec-worker-linux-$ARCH.tar.gz"; /opt/lazysec-worker/lazysec-worker install --yes --blocking off >/tmp/install; not nft list table inet lazysec
 echo 'blocking = true' >/etc/lazysec/config.toml; systemctl restart lazysec-worker
-KEY=$(lazysec-worker key add laptop --write | head -1); sleep 1.5
+KEY=$(grep -o "lzs_[A-Za-z0-9_-]*" /tmp/install); sleep 1.5
 api() { curl -sS -m 8 -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' "http://127.0.0.1:9119$1" "${@:2}"; }
 until_has() { for _ in $(seq 60); do api "$1" | grep -Eq "$2" && return; sleep .2; done; echo "no $2 in $1:"; api "$1" | tail -c 1500; return 1; }
 in_firewall() { [[ "$(nft list table inet lazysec 2>/dev/null)" == *"$1"* ]]; }  # not grep -q: it may close the pipe too early
@@ -74,5 +74,5 @@ ok "the firewall keeps others away from the API"
 api /v1/blocks -d '{"ip":"198.51.100.5"}' | grep -q '"ok":true'; : >/etc/lazysec/config.toml; systemctl restart lazysec-worker; sleep 1.5; not nft list table inet lazysec; [ "$(api /v1/blocks)" = '[]' ]
 echo 'blocking = true' >/etc/lazysec/config.toml; systemctl restart lazysec-worker; sleep 1.5; nft list table inet lazysec >/dev/null
 nft "add table ip fakedocker; add chain ip fakedocker pre { type nat hook prerouting priority -100; }; add rule ip fakedocker pre ip daddr 203.0.113.1 tcp dport 8080 dnat to 172.30.9.2:80"
-bash /src/install/from-files.sh remove | grep -q removed; not nft list table inet lazysec; [ "$(nft list table ip fakedocker)" = "$others" ]
+lazysec-worker remove --yes | grep -q removed; not nft list table inet lazysec; [ "$(nft list table ip fakedocker)" = "$others" ]
 ok "turning blocking off, or removing lazysec, takes its rules away and no others"

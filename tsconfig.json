@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "lib": ["esnext"], "types": ["bun"],
     "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true, "noUnusedLocals": true,
-    "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true
+    "allowImportingTsExtensions": true, "noEmit": true, "resolveJsonModule": true, "skipLibCheck": true
   },
   "include": ["packages/*/src", "packages/*/test"]
 }

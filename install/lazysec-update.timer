@@ -1,0 +1,10 @@
+[Unit]
+Description=lazysec: looks for updates every hour
+
+[Timer]
+OnCalendar=hourly
+# Not all servers at the same moment.
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

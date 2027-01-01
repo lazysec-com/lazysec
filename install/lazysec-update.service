@@ -1,0 +1,34 @@
+[Unit]
+Description=lazysec: looks for a newer signed version and installs it
+Documentation=https://github.com/lazysec-com/lazysec
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=30
+
+[Service]
+# The only part that runs as root. It takes no orders: only when to look.
+Type=oneshot
+ExecStart=/usr/local/bin/lazysec-worker update --now
+TimeoutStartSec=20min
+UnsetEnvironment=BUN_OPTIONS BUN_BE_BUN BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_CONFIG_FILE NODE_OPTIONS LD_PRELOAD LD_LIBRARY_PATH
+WorkingDirectory=/
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/lib/lazysec /etc/systemd/system /var/lib/lazysec /var/lib/lazysec-update
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native

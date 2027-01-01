@@ -11,11 +11,11 @@
     },
     "packages/api": {
       "name": "@lazysec/api",
-      "version": "0.2.0",
+      "version": "0.3.0",
     },
     "packages/worker": {
       "name": "@lazysec/worker",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
         "@lazysec/api": "workspace:*",
       },

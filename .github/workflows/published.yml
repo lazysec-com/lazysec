@@ -1,0 +1,17 @@
+# Runs the real install command on clean machines after every release.
+name: published
+on:
+  release: { types: [published] }
+  workflow_dispatch:
+permissions: {}
+
+jobs:
+  install:
+    strategy: { fail-fast: false, matrix: { runner: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          sudo /bin/bash -c "$(curl -fsSL https://github.com/lazysec-com/lazysec/releases/latest/download/install-worker.sh)" -- --yes >out
+          grep -v lzs_ out; systemctl is-active lazysec-worker lazysec-update.timer
+          sudo lazysec-worker update; sudo lazysec-worker remove --yes; ! id lazysec 2>/dev/null

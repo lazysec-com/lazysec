@@ -75,6 +75,10 @@ Content-Type: application/json
 DELETE {{server}}/v1/allowed/1
 Authorization: Bearer {{key}}
 
+### Look for a newer version and install it. The result is in /v1/status
+POST {{server}}/v1/update
+Authorization: Bearer {{key}}
+
 ### Who changed what
 GET {{server}}/v1/changes
 Authorization: Bearer {{key}}

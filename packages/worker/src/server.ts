@@ -1,11 +1,12 @@
 /** The HTTP API: only on this server and its Tailscale address, and only with a key. */
 import { networkInterfaces } from 'node:os'
 import { API, ROUTES, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
+import { writeFileSync } from 'node:fs'
 import type { Blocker } from './blocker.ts'
+import { VERSION } from './build.ts'
 import type { Engine } from './engine.ts'
 import { LOOPBACK, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
 import type { Key, Keys } from './keys.ts'
-import { VERSION } from './modules.ts'
 import type { Store } from './store.ts'
 import type { Sources } from './sources.ts'
 
@@ -34,6 +35,9 @@ export class Api {
   sources: Sources | undefined
   blocker: Blocker | undefined
   private version = 0
+  private asked = 0
+  /** How updates stand, and how to ask for one. Undefined if this build cannot update itself. */
+  updates: { setting: string; state: () => unknown; request: string } | undefined
   constructor(private engine: Engine, private store: Store, private keys: Keys, readonly port: number, private name: string, private tailscale: boolean, private find = tailscaleAddress) {
     this.listen('127.0.0.1')
     this.place()
@@ -137,7 +141,7 @@ export class Api {
     switch (name) {
       case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => r.right === 'read' || key.right === 'write').map(([n]) => n), right: key.right satisfies Right } satisfies Hello
       case 'status': return {
-        mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
+        mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, updates: { setting: this.updates?.setting ?? 'off', ...(this.updates?.state() as object | undefined) }, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
         modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [],
       }
       case 'events': return store.events({ ...given, ip: given.ip === undefined ? undefined : address(String(given.ip)) ?? '', limit: Number(given.limit ?? 100) })
@@ -181,6 +185,14 @@ export class Api {
         if (!limit) throw new Refusal(404, 'There is no such limit')
         return change(`limit ${limit.id} set to ${count} in ${within} seconds`, () => store.set('limit', limit.id, limit.count === count && limit.within === within ? undefined : { count, within }))
       }
+      case 'update':
+        if (!this.updates) throw new Refusal(409, 'This build cannot update itself')
+        if (now - this.asked < 60000) throw new Refusal(429, 'Somebody asked less than a minute ago. The result is in /v1/status')
+        this.asked = now
+        // The worker has no right to change itself. An empty file asks the update service to look; it decides everything else.
+        try { writeFileSync(this.updates.request, '', { flag: 'wx' }) } catch (e) { if ((e as { code?: string }).code !== 'EEXIST') throw e }
+        store.changed(key.name, 'asked for an update', now)
+        return
       case 'changes': return store.changes()
       case 'openapi': return openapi(VERSION)
       case 'live': throw new Error('handled before')

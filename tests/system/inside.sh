@@ -9,8 +9,8 @@ cat >/etc/nginx/conf.d/test.conf <<'N'
 server { listen 80 default_server; access_log /var/log/nginx/access.log; root /var/www/html; set_real_ip_from 127.0.0.1; real_ip_header X-Test-IP; location / { try_files $uri =404; } location = / { return 200 "hi\n"; } }
 N
 systemctl reload nginx; until [ "$(curl -s localhost)" = hi ]; do sleep .2; done
-bash /src/install/from-files.sh "/src/dist/lazysec-worker-linux-$ARCH" /modules >/tmp/install; grep -q 'nginx/access.log' /tmp/install; grep -q 'journal of ssh.service' /tmp/install
-KEY=$(lazysec-worker key add laptop --write | head -1); READ=$(lazysec-worker key add dashboard --read | head -1); sleep 1.2
+tar -C /opt -xzf "/packages/lazysec-worker-linux-$ARCH.tar.gz"; /opt/lazysec-worker/lazysec-worker install --yes --blocking off >/tmp/install; grep -q 'nginx/access.log' /tmp/install; grep -q 'journal of ssh.service' /tmp/install
+KEY=$(grep -o "lzs_[A-Za-z0-9_-]*" /tmp/install); READ=$(lazysec-worker key add dashboard --read | head -1); sleep 1.2
 api() { curl -sS -m 5 -H "Authorization: Bearer ${K:-$KEY}" -H 'Content-Type: application/json' "http://${H:-127.0.0.1}:9119$1" "${@:2}"; }
 until_has() { for _ in $(seq 60); do api "$1" | grep -Eq "$2" && return; sleep .2; done; echo "no $2 in $1:"; api "$1" | tail -c 1500; return 1; }
 web() { curl -s -o /dev/null -H "X-Test-IP: $1" --path-as-is "${@:3}" "http://127.0.0.1$2"; }
@@ -69,5 +69,5 @@ systemctl is-active -q lazysec-worker; not grep -aq BUN_ "/proc/$(systemctl show
 ok "files in the current folder and variables cannot make it run other code"
 
 echo "memory: $(($(K=$READ api /v1/status | grep -o '"memory":[0-9]*' | cut -d: -f2) / 1000000)) MB; $(systemd-analyze security lazysec-worker --no-pager 2>/dev/null | tail -1 | tr -s ' ')"
-bash /src/install/from-files.sh remove | grep -q removed; [ ! -e /etc/lazysec ]; [ ! -e /usr/local/bin/lazysec-worker ]; not id lazysec
+lazysec-worker remove --yes | grep -q removed; not ls /usr/local/lib/lazysec; not ls /var/lib/lazysec; not ls -d /etc/systemd/system/lazysec*; [ ! -e /etc/lazysec ]; [ ! -e /usr/local/bin/lazysec-worker ]; not id lazysec
 ok "can be removed completely"

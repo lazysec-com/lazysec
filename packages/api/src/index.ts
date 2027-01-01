@@ -2,7 +2,7 @@
 import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
 
-export const API = { major: 1, minor: 1 } as const
+export const API = { major: 1, minor: 2 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -94,6 +94,7 @@ export const ROUTES = {
     method: 'PATCH', path: '/v1/limits/{id}', right: 'write', summary: 'Change a limit', parameters: [ID],
     body: { type: 'object', required: ['count', 'within'], properties: { count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400, description: 'Seconds' } } },
   },
+  update: { method: 'POST', path: '/v1/update', right: 'write', summary: 'Look for a newer signed version now, and install it. See "updates" in /v1/status for the result' },
   changes: { method: 'GET', path: '/v1/changes', right: 'read', summary: 'What was changed, and with which key', answer: list(object({ id: number, at: number, by: text, what: text })) },
   openapi: { method: 'GET', path: '/v1/openapi.json', right: 'read', summary: 'This description', answer: { type: 'object', properties: {}, additionalProperties: true } },
 } as const satisfies Record<string, Route>

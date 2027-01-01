@@ -1,10 +1,11 @@
 /** Loads modules: folders with TOML files that say what a log line means and what counts as an attack. Data only. */
+import { VERSION } from './build.ts'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Action } from '@lazysec/api'
 import { pattern } from './pattern.ts'
 
-export const FORMAT = 1, VERSION = '0.2.0'
+export const FORMAT = 1
 export type Source = { type: 'file'; paths: string[] } | { type: 'journal'; units: string[]; programs: string[] }
 export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string; trusts: boolean }
 export type Test = { field: string; match: RegExp | Set<string> }

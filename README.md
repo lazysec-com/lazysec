@@ -4,7 +4,7 @@
 
 See what is happening on your servers in real time, understand it in plain words, and block it.
 
-> **Early work.** There is only the worker so far. It watches, and blocks in the firewall if you turn that on. The interface and one-command install come next.
+> **Early work.** There is only the worker so far. It watches, and blocks in the firewall if you turn that on. The interface comes next.
 
 ## The worker
 
@@ -13,27 +13,28 @@ See what is happening on your servers in real time, understand it in plain words
 - It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
 - Every request needs a key. Keys have a name and may only read, or also change things.
-- Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines.
+- Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines. Once an hour it asks GitHub for a newer version, unless updates are off.
 
-### Try it
+### Install
 
-Needs Ubuntu 22.04 or newer, or Debian 12 or newer. On your computer, with [Bun](https://bun.sh) 1.5 and both repositories next to each other:
-
-```
-bun install --frozen-lockfile
-bash build-worker.sh linux-x64        # or linux-arm64
-scp -r dist/lazysec-worker-linux-x64 install ../lazysec-modules SERVER:lazysec-try/
-```
-
-On the server:
+On Ubuntu 22.04 or newer, or Debian 12 or newer:
 
 ```
-cd lazysec-try
-sudo bash install/from-files.sh ./lazysec-worker-linux-x64 ./lazysec-modules
-sudo lazysec-worker key add laptop --write
+sudo /bin/bash -c "$(curl -fsSL https://github.com/lazysec-com/lazysec/releases/latest/download/install-worker.sh)"
 ```
 
-`sudo bash install/from-files.sh remove` removes everything again.
+It checks the signature, shows which logs it found and what it will add, and asks before it changes anything. At the end it shows your first API key. For scripts: add ` -- --yes`, and if you want `--blocking off` or `--updates off`.
+
+`sudo lazysec-worker remove` removes everything again.
+
+### Updates
+
+A new version is installed by itself one day after it came out, so a bad one can still be withdrawn. Only newer versions with a valid signature are accepted, and if one does not run, the previous one comes back.
+
+```
+sudo lazysec-worker update                  # now
+sudo lazysec-worker update --auto off       # never by itself; "early" does not wait, "on" is the normal way
+```
 
 ### Use the API
 
@@ -48,7 +49,7 @@ curl -N -H "Authorization: Bearer $LAZYSEC_KEY" http://SERVER:9119/v1/events/liv
 
 ### Blocking
 
-It starts by only watching. Look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
+Without it, you see what it would block. If you are not sure yet, answer no during the installation, look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
 
 - An attacker is blocked on every port, also those of Docker containers: for 24 hours, and a day longer each time they return, up to 7. For IPv6 the whole `/64` is blocked.
 - Never blocked: the server itself, internal and Tailscale addresses, and the allowed list. Not blocked automatically: who logged in over SSH in the last 7 days, Cloudflare's servers, and search engines that prove who they are.
@@ -73,15 +74,20 @@ port = 9119
 tailscale = true          # false: only on the server itself
 modules = ["nginx", "ssh"]  # all installed ones if left out
 keep_days = 30
+updates = "on"            # "off", or "early": do not wait a day
 ```
 
 ## Development
+
+This needs [Bun](https://bun.sh) 1.5 and [lazysec-modules](https://github.com/lazysec-com/lazysec-modules) next to this folder; `modules.commit` says which version of it a release contains.
 
 ```
 bun run check       # types
 bun run test        # parts and API
 bun run modules     # the samples of all modules
-bash tests/system/run.sh debian:12   # the built worker with real systemd, Nginx and SSH, in a container (needs Docker)
+bash tests/system/run.sh debian:12   # the built worker with real systemd, Nginx, SSH, firewall and updates, in containers (needs Docker)
+bash tests/release.sh                # the release script, with a stand-in for GitHub
+bash build-worker.sh                 # dist/: unpack it on a server, then: sudo ./lazysec-worker/lazysec-worker install
 ```
 
 Apache 2.0. Please report security problems privately, not in an issue.
