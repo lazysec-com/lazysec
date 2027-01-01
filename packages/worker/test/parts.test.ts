@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Event } from '@lazysec/api'
@@ -225,6 +225,8 @@ describe('keys', () => {
     const phone = addKey(file, 'phone', 'block'); keys.refresh(); expect(keys.find(phone)).toMatchObject({ name: 'phone', right: 'block' })
     expect(JSON.parse(readFileSync(file, 'utf8')).every((k: any) => ['read', 'write'].includes(k.right))).toBe(true)
     addKey(file, 'other', 'read'); keys.refresh(); expect(keys.find(phone)?.right).toBe('block')
+    // Without sudo it must not look as if there were no keys.
+    if (process.getuid?.() !== 0) { chmodSync(join(file, '..'), 0); try { expect(() => removeKey(file, 'phone')).toThrow('Use sudo') } finally { chmodSync(join(file, '..'), 0o700) } }
     writeFileSync(file, 'broken'); keys.refresh(); expect(keys.find(a)).toBeUndefined()
     expect(() => readKeys(file)).toThrow()
   })

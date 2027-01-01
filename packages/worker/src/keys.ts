@@ -1,14 +1,19 @@
 /** API keys. Only hashes are stored; the keys are long and random, so one fast hash is enough. */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import type { Right } from '@lazysec/api'
 
 export type Key = { name: string; right: Right; hash: string; made: number }
 const hash = (key: string) => createHash('sha256').update(key).digest('hex')
 
 export function readKeys(file: string): Key[] {
-  if (!existsSync(file)) return []
-  const keys = JSON.parse(readFileSync(file, 'utf8')) as (Key & { block?: boolean })[]
+  let text: string
+  try { text = readFileSync(file, 'utf8') } catch (e) {
+    const { code } = e as { code?: string }
+    if (code === 'ENOENT') return []
+    throw code === 'EACCES' || code === 'EPERM' ? new Error(`${file} may not be read. Use sudo`) : e
+  }
+  const keys = JSON.parse(text) as (Key & { block?: boolean })[]
   if (!Array.isArray(keys) || keys.some(k => !/^[a-f0-9]{64}$/.test(k.hash) || !['read', 'write'].includes(k.right) || typeof k.name !== 'string')) throw new Error(`${file} is damaged`)
   return keys.map(({ block, ...k }) => ({ ...k, right: block && k.right === 'read' ? 'block' : k.right }))
 }
@@ -25,7 +30,7 @@ function save(file: string, keys: Key[]) {
 export function addKey(file: string, name: string, right: Right): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(name)) throw new Error('A name may have letters, numbers, dots and dashes, at most 40')
   const keys = readKeys(file)
-  if (keys.some(k => k.name === name)) throw new Error(`There is already a key called ${name}. Remove it first: lazysec-worker key remove ${name}`)
+  if (keys.some(k => k.name === name)) throw new Error(`There is already a key called ${name}. Remove it first: sudo lazysec-worker key remove ${name}`)
   const key = 'lzs_' + randomBytes(32).toString('base64url')
   save(file, [...keys, { name, right, hash: hash(key), made: Date.now() }])
   return key
