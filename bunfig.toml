@@ -1,0 +1,4 @@
+[install]
+registry = "https://registry.npmjs.org/"  # not the one a developer may have set up for themselves
+exact = true
+minimumReleaseAge = 604800

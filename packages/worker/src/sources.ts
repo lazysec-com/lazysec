@@ -1,0 +1,176 @@
+/** Follows log files and the systemd journal, and continues where it stopped after a restart. */
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import type { Engine, Line } from './engine.ts'
+import type { Module, Source } from './modules.ts'
+import type { Event } from '@lazysec/api'
+
+const CHUNK = 1 << 18, LONGEST_LINE = 65536
+type Publish = (events: Event[]) => void
+export type SourceState = { module: string; name: string; state: 'reading' | 'waiting' | 'problem'; text: string }
+
+class FileSource {
+  private fd = -1
+  private inode = 0
+  private at = 0
+  private rest = Buffer.alloc(0)
+  private skipping = false
+  private key: string
+  state: SourceState
+  constructor(readonly file: string, private module: Module, private engine: Engine, private publish: Publish, fresh: boolean) {
+    this.key = `${module.name} ${file}`
+    this.state = { module: module.name, name: file, state: 'waiting', text: '' }
+    const saved = this.engine.store.position(this.key)
+    if (saved) {
+      const [inode, at] = saved.split(' ').map(Number) as [number, number]
+      // While the worker was stopped, the log may have been renamed: read the rest of the old one first.
+      if (!this.open(this.byInode(inode) ?? file, inode, at)) this.open(file)
+    } else {
+      // The first time, start at the end: old attacks are not news. A log that appears later is read from its start.
+      this.open(file)
+      if (fresh && this.fd >= 0) this.at = fstatSync(this.fd).size
+      if (this.fd >= 0) this.engine.store.setPosition(this.key, `${this.inode} ${this.at}`)
+    }
+  }
+  private byInode(inode: number): string | undefined {
+    try {
+      const folder = dirname(this.file), name = basename(this.file)
+      for (const f of readdirSync(folder)) if (f.startsWith(name) && statSync(join(folder, f)).ino === inode) return join(folder, f)
+    } catch {}
+  }
+  private open(path: string, inode?: number, at = 0): boolean {
+    this.close()
+    try {
+      const fd = openSync(path, 'r'), s = fstatSync(fd)
+      if (!s.isFile() || (inode !== undefined && s.ino !== inode)) { closeSync(fd); return false }
+      this.fd = fd; this.inode = s.ino; this.at = at <= s.size ? at : 0; this.rest = Buffer.alloc(0); this.skipping = false
+      this.state.state = 'reading'; this.state.text = ''
+      return true
+    } catch (e) {
+      this.state.state = (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'waiting' : 'problem'
+      this.state.text = this.state.state === 'waiting' ? 'not there yet' : (e as Error).message
+      return false
+    }
+  }
+  close() { if (this.fd >= 0) closeSync(this.fd); this.fd = -1 }
+
+  /** Reads a part, so the API can answer in between. True when there may be more. */
+  step(now: number): boolean {
+    if (this.fd < 0 && !this.open(this.file)) return false
+    const buffer = Buffer.allocUnsafe(CHUNK), n = readSync(this.fd, buffer, 0, CHUNK, this.at)
+    if (n > 0) {
+      this.at += n
+      const data = Buffer.concat([this.rest, buffer.subarray(0, n)]), end = data.lastIndexOf(10)
+      const whole = end < 0 ? '' : data.toString('utf8', 0, end)
+      this.rest = Buffer.from(data.subarray(end + 1))
+      let lines = end < 0 ? [] : whole.split('\n')
+      if (this.skipping && lines.length) { lines = lines.slice(1); this.skipping = false }
+      if (this.rest.length > LONGEST_LINE) {
+        // A line without an end: handle its start, ignore the rest. It must not fill the memory.
+        if (!this.skipping) lines.push(this.rest.toString('utf8', 0, LONGEST_LINE))
+        this.skipping = true; this.rest = Buffer.alloc(0)
+      }
+      this.publish(this.engine.take(this.module, lines.filter(Boolean).map(text => ({ text })), now, this.key, `${this.inode} ${this.at - this.rest.length}`))
+      return n === CHUNK
+    }
+    // Nothing new. Was the log renamed (a new file with the same name) or emptied?
+    try {
+      const s = statSync(this.file)
+      if (s.ino !== this.inode) return this.open(this.file)
+      if (s.size < this.at) { this.at = 0; this.rest = Buffer.alloc(0); this.skipping = false; return true }
+    } catch { /* between renaming and creating: try again */ }
+    return false
+  }
+}
+
+class JournalSource {
+  state: SourceState
+  private process: ReturnType<typeof Bun.spawn> | undefined
+  private stopped = false
+  constructor(private source: Extract<Source, { type: 'journal' }>, private module: Module, private engine: Engine, private publish: Publish, private command = 'journalctl') {
+    this.state = { module: module.name, name: `journal: ${source.units.join(', ')}`, state: 'waiting', text: '' }
+    void this.run()
+  }
+  private async run() {
+    while (!this.stopped) {
+      const started = Date.now()
+      try { await this.follow() } catch (e) { this.state.text = (e as Error).message }
+      if (this.stopped) return
+      this.state.state = 'problem'; this.state.text ||= 'journalctl stopped; trying again'
+      await Bun.sleep(Date.now() - started > 60000 ? 1000 : 10000)
+    }
+  }
+  private async follow() {
+    let from = this.engine.store.position(this.state.name)
+    if (!from) this.engine.store.setPosition(this.state.name, from = `--since=@${Math.floor(Date.now() / 1000)}`)
+    const args = ['--follow', '--no-tail', '--output=json', '--output-fields=MESSAGE,SYSLOG_IDENTIFIER', from, ...this.source.units.flatMap(u => ['--unit', u])]
+    const p = Bun.spawn([this.command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } })
+    this.process = p; this.state.state = 'reading'; this.state.text = ''
+    const problem = new Response(p.stderr).text()
+    let rest = ''
+    const text = new TextDecoder()
+    for await (const part of p.stdout as unknown as AsyncIterable<Uint8Array>) {
+      const rows = (rest + text.decode(part, { stream: true })).split('\n')
+      rest = rows.pop()!
+      if (rest.length > 1 << 20) rest = ''
+      const lines: Line[] = []
+      let last: string | undefined
+      for (const row of rows) {
+        let j: Record<string, unknown>
+        try { j = JSON.parse(row) } catch { continue }
+        if (typeof j.__CURSOR === 'string') last = j.__CURSOR
+        if (!this.source.programs.includes(String(j.SYSLOG_IDENTIFIER))) continue
+        // journalctl gives a list of bytes when a message is not plain text.
+        const message = Array.isArray(j.MESSAGE) ? Buffer.from(j.MESSAGE as number[]).toString('utf8') : j.MESSAGE
+        if (typeof message === 'string') lines.push({ text: message, at: Math.floor(Number(j.__REALTIME_TIMESTAMP) / 1000) || undefined } as Line)
+      }
+      if (last) this.publish(this.engine.take(this.module, lines, Date.now(), this.state.name, `--after-cursor=${last}`))
+    }
+    await p.exited
+    this.state.text = (await problem).trim().split('\n')[0]?.slice(0, 200) ?? ''
+  }
+  close() { this.stopped = true; this.process?.kill() }
+}
+
+export class Sources {
+  files = new Map<string, FileSource>()
+  journals: JournalSource[] = []
+  private stopped = false
+  private looked = 0
+  constructor(private engine: Engine, private publish: Publish) {
+    for (const m of engine.modules) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, engine, publish))
+    this.look(true)
+    void this.loop()
+  }
+  /** Finds new log files. */
+  private look(fresh: boolean) {
+    this.looked = Date.now()
+    for (const m of this.engine.modules) for (const s of m.sources) if (s.type === 'file') for (const file of findFiles(s.paths)) {
+      const key = `${m.name} ${file}`
+      if (!this.files.has(key) && this.files.size < 500) this.files.set(key, new FileSource(file, m, this.engine, this.publish, fresh))
+    }
+  }
+  private async loop() {
+    while (!this.stopped) {
+      let more = false
+      for (const f of this.files.values()) {
+        try { more = f.step(Date.now()) || more } catch (e) { f.state.state = 'problem'; f.state.text = (e as Error).message }
+        await Bun.sleep(0) // let the API answer in between
+        if (this.stopped) return
+      }
+      if (Date.now() - this.looked > 10000) this.look(false)
+      if (!more) await Bun.sleep(200)
+    }
+  }
+  states(): SourceState[] { return [...this.journals, ...this.files.values()].map(s => s.state) }
+  close() { this.stopped = true; for (const s of [...this.journals, ...this.files.values()]) s.close() }
+}
+
+export function findFiles(paths: string[]): string[] {
+  const out = new Set<string>()
+  for (const p of paths) {
+    if (!p.includes('*')) { if (existsSync(p)) out.add(p); continue }
+    try { for (const f of new Bun.Glob(p.slice(1)).scanSync({ cwd: '/', absolute: true, onlyFiles: true, followSymlinks: false })) out.add(f) } catch { /* no rights, or not there */ }
+  }
+  return [...out].sort()
+}

@@ -1,0 +1,44 @@
+name: check
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  parts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: lazysec } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: lazysec, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: lazysec-com/lazysec-modules, path: lazysec-modules, persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.5.0 }
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run check
+      - run: bun run modules
+      - run: bun test --timeout 20000 packages
+
+  system:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        base: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults: { run: { working-directory: lazysec } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: lazysec, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: lazysec-com/lazysec-modules, path: lazysec-modules, persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.5.0 }
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bash build-worker.sh "linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)"
+      - run: bash tests/system/run.sh "$BASE"
+        env: { BASE: "${{ matrix.base }}" }

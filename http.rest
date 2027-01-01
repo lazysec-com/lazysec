@@ -1,0 +1,69 @@
+# For the REST Client of VS Code and similar tools.
+# Put the key in a file called .env next to this one (Git ignores it):  LAZYSEC_KEY=lzs_...
+@server = http://my-server:9119
+@key = {{$dotenv LAZYSEC_KEY}}
+
+### Versions, and what this key may do
+GET {{server}}/v1/hello
+Authorization: Bearer {{key}}
+
+### How the worker is doing, and which logs it reads
+GET {{server}}/v1/status
+Authorization: Bearer {{key}}
+
+### Newest events
+GET {{server}}/v1/events?limit=20
+Authorization: Bearer {{key}}
+
+### Everything one address did
+GET {{server}}/v1/events?ip=203.0.113.9
+Authorization: Bearer {{key}}
+
+### What would have been blocked, and why
+GET {{server}}/v1/decisions
+Authorization: Bearer {{key}}
+
+### Rules, with how often each matched in 24 hours
+GET {{server}}/v1/rules
+Authorization: Bearer {{key}}
+
+### Only watch a rule (block, watch, off or original)
+PATCH {{server}}/v1/rules/web-wordpress
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "action": "watch" }
+
+### Limits
+GET {{server}}/v1/limits
+Authorization: Bearer {{key}}
+
+### Change a limit: 8 attacks in 10 minutes
+PATCH {{server}}/v1/limits/web-attacks
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "count": 8, "within": 600 }
+
+### Addresses that are never blocked
+GET {{server}}/v1/allowed
+Authorization: Bearer {{key}}
+
+### Never block an address
+POST {{server}}/v1/allowed
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "ip": "203.0.113.5", "name": "office" }
+
+### Remove it from that list
+DELETE {{server}}/v1/allowed/1
+Authorization: Bearer {{key}}
+
+### Who changed what
+GET {{server}}/v1/changes
+Authorization: Bearer {{key}}
+
+### Description for Swagger
+GET {{server}}/v1/openapi.json
+Authorization: Bearer {{key}}

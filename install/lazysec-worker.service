@@ -1,0 +1,45 @@
+[Unit]
+Description=lazysec worker: reads logs and finds attacks
+Documentation=https://github.com/lazysec-com/lazysec
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/lazysec-worker run
+User=lazysec
+Group=lazysec
+# adm may read the web server logs, systemd-journal the SSH logins.
+SupplementaryGroups=adm systemd-journal
+Restart=always
+RestartSec=5
+# These would change how the program itself runs.
+UnsetEnvironment=BUN_OPTIONS BUN_BE_BUN BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_CONFIG_FILE NODE_OPTIONS LD_PRELOAD LD_LIBRARY_PATH
+WorkingDirectory=/
+StateDirectory=lazysec
+StateDirectoryMode=0700
+UMask=0077
+MemoryHigh=300M
+MemoryMax=500M
+
+# It only reads logs and answers on its port; everything else is taken away.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
