@@ -7,6 +7,7 @@
     "check": "tsc --noEmit",
     "test": "bun test packages",
     "modules": "bun packages/worker/src/main.ts test ${LAZYSEC_MODULES:-../lazysec-modules}",
+    "page": "bun tests/page.ts",
     "build:worker": "bash build-worker.sh"
   },
   "devDependencies": { "@types/bun": "1.5.0", "typescript": "7.1.2" }

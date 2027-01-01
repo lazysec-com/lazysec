@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { PORT } from '@lazysec/api'
+import { PORT, writeInvite, type Right } from '@lazysec/api'
 import { Blocker, undo } from './blocker.ts'
 import { BUILD, VERSION } from './build.ts'
 import { Engine } from './engine.ts'
@@ -20,7 +20,8 @@ import { Store } from './store.ts'
 const HELP = `lazysec-worker ${VERSION}
 
   lazysec-worker run                          start (the service does this)
-  lazysec-worker key add NAME --read|--write  make a key for the API; it is shown once
+  lazysec-worker key add NAME --block         make a key for the interface: read, block and unblock
+  lazysec-worker key add NAME --read|--write  one that only reads, or may change everything
   lazysec-worker key list
   lazysec-worker key remove NAME              stops working at once
   lazysec-worker blocks                       who is blocked now
@@ -61,7 +62,7 @@ function options(args: string[]) {
       if (!v) throw new Error(`${a} needs a value`)
       if (allowed && !allowed.includes(v)) throw new Error(`${a} can be ${allowed.join(', ')}`)
       given.set(a, v)
-    } else if (['--read', '--write', '--all', '--yes', '--now'].includes(a)) flags.add(a)
+    } else if (['--read', '--block', '--write', '--all', '--yes', '--now'].includes(a)) flags.add(a)
     else if (a.startsWith('-') && !['--help', '--version', '-h'].includes(a)) throw new Error(`Unknown option ${a}`)
     else words.push(a)
   }
@@ -116,8 +117,11 @@ async function main(args: string[]): Promise<number> {
     }
     case 'key':
       if (second === 'add' && third && flags.size === 1) {
-        const key = addKey(keyFile, third, flags.has('--write') ? 'write' : 'read')
-        console.log(`${key}\n\nKeep it now: it is not shown again. It may ${flags.has('--write') ? 'read and change things' : 'only read'}.`)
+        const right = (['read', 'block', 'write'] as Right[]).find(r => flags.has(`--${r}`))
+        if (!right) throw new Error('Choose --read, --block or --write')
+        const config = readConfig(folders.config), address = config.tailscale ? tailscaleAddress() : undefined, key = addKey(keyFile, third, right)
+        console.log(`${key}\n\nKeep it now: it is not shown again. It may ${{ read: 'only read', block: 'read, block and unblock', write: 'read and change everything' }[right]}.`)
+        if (address) console.log(`\nFor the lazysec interface, paste this instead. It contains the address and the key, so it is just as secret:\n\n${writeInvite({ name: config.name, address, port: config.port, key })}`)
         return 0
       }
       if (second === 'remove' && third) { removeKey(keyFile, third); console.log(`The key ${third} no longer works.`); return 0 }
@@ -125,7 +129,7 @@ async function main(args: string[]): Promise<number> {
         for (const k of readKeys(keyFile)) console.log(`${k.name.padEnd(40)} ${k.right.padEnd(6)} ${new Date(k.made).toISOString().slice(0, 10)}`)
         return 0
       }
-      throw new Error('Usage: lazysec-worker key add NAME --read|--write, key list, or key remove NAME')
+      throw new Error('Usage: lazysec-worker key add NAME --read|--block|--write, key list, or key remove NAME')
     case 'blocks': {
       const store = openStore(folders.data), now = Date.now(), list = store.blocks(now)
       for (const b of list) console.log(`${b.ip.padEnd(24)} ${String(Math.ceil((b.until - now) / 3600000)).padStart(4)} h left  ${b.reason}${b.rule === 'by-hand' ? ` (${b.why})` : ''}`)

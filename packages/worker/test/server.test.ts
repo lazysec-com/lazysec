@@ -12,7 +12,7 @@ import { Store } from '../src/store.ts'
 
 const MODULES = process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../../../lazysec-modules')
 const temp = mkdtempSync(join(tmpdir(), 'lazysec-')), keyFile = join(temp, 'keys.json')
-const write = addKey(keyFile, 'laptop', 'write'), read = addKey(keyFile, 'dashboard', 'read'), PORT = 20000 + process.pid % 20000
+const write = addKey(keyFile, 'laptop', 'write'), read = addKey(keyFile, 'dashboard', 'read'), block = addKey(keyFile, 'phone', 'block'), PORT = 20000 + process.pid % 20000
 const store = new Store(':memory:'), modules = loadAll(MODULES), engine = new Engine(modules, store), web = modules.find(m => m.name === 'nginx')!
 let api: Api
 beforeAll(() => { api = new Api(engine, store, new Keys(keyFile), PORT, 'test', true, () => undefined) })
@@ -45,14 +45,20 @@ describe('keys and rights', () => {
   })
   test('a read key cannot change anything', async () => {
     await Bun.sleep(0)
-    for (const r of Object.values(ROUTES) as Route[]) if (r.right === 'write') expect((await ask(r.path.replace('{id}', '1'), { key: read, method: r.method, body: r.body ? {} : undefined })).status).toBe(429)
+    for (const r of Object.values(ROUTES) as Route[]) if (r.right !== 'read') expect((await ask(r.path.replace('{id}', '1'), { key: read, method: r.method, body: r.body ? {} : undefined })).status).toBe(429)
   })
   test('ten wrong keys close the door for a minute, and then it opens', async () => {
     expect((await ask('/v1/status')).status).toBe(429)
     for (const w of (api as any).wrong.values()) w.since -= 61000
     await Bun.sleep(1200)
     expect((await ask('/v1/status')).status).toBe(200)
-    for (const r of Object.values(ROUTES) as Route[]) if (r.right === 'write') expect((await ask(r.path.replace('{id}', '1'), { key: read, method: r.method, body: r.body ? {} : undefined })).status).toBe(403)
+    for (const r of Object.values(ROUTES) as Route[]) if (r.right !== 'read') expect((await ask(r.path.replace('{id}', '1'), { key: read, method: r.method, body: r.body ? {} : undefined })).status).toBe(403)
+    for (const r of Object.values(ROUTES) as Route[]) if (r.right !== 'read') {
+      const got = (await ask(r.path.replace('{id}', '1').replace('{ip}', '203.0.113.200'), { key: block, method: r.method, body: r.body ? {} : undefined })).status
+      if (r.right === 'write') expect(got).toBe(403); else expect(got).toBeOneOf([400, 404])
+    }
+    const phone = await (await ask('/v1/hello', { key: block })).json() as any
+    expect(phone.right).toBe('block'); expect(phone.can).toContain('unblock'); expect(phone.can).not.toContain('allow'); expect(phone.can).not.toContain('update')
     expect((await json('/v1/hello')).can).toContain('allow')
     expect(((await (await ask('/v1/hello', { key: read })).json()) as any).can).not.toContain('allow')
   })

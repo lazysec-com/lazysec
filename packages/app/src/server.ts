@@ -1,0 +1,205 @@
+/** Serves the page and answers it. The page never gets the key of a worker. */
+import { randomBytes } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { networkInterfaces } from 'node:os'
+import { extname, join, normalize } from 'node:path'
+import { inviteProblem, isTailscale, problem, readInvite, type Invite, type Schema } from '@lazysec/api'
+import type { News } from './messages.ts'
+import { SHORTEST, type Vault } from './vault.ts'
+import { ask, CLEAN, cleanDecision, hello, Problem, Workers } from './workers.ts'
+
+/** The Tailscale address of this computer: on Linux the interface is called tailscale0, on a Mac utun and a number. */
+export function tailscaleAddress(all = networkInterfaces()): string | undefined {
+  for (const [name, list] of Object.entries(all)) if (/^(tailscale|utun)[0-9]*$/.test(name)) for (const a of list ?? []) if (a.family === 'IPv4' && isTailscale(a.address)) return a.address
+}
+
+const SESSION = 12 * 3600_000, TOKEN = /^Bearer ([A-Za-z0-9_-]{43})$/
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' }
+const SAFE = {
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-resource-policy': 'same-origin',
+}
+const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, IDS: Schema = { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{12}$' } }
+const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
+const PASSWORD: Schema = { type: 'object', required: ['password'], properties: { password: { type: 'string', maxLength: 500 } } }
+
+export type Options = { port: number; web: string; name?: string; cert?: string; key?: string }
+export class App {
+  private servers: ReturnType<typeof Bun.serve>[] = []
+  private sessions = new Map<string, { used: number; streams: Set<() => void> }>()
+  private wrong = new Map<string, { count: number; since: number }>()
+  private queue: Promise<unknown> = Promise.resolve()
+  private waiting = 0
+  private timer: ReturnType<typeof setInterval>
+  readonly workers = new Workers()
+  readonly addresses: string[] = []
+  private remote: { address: string; stamp: string } | undefined
+
+  constructor(private vault: Vault, private o: Options) {
+    this.servers.push(Bun.serve({ ...this.common(true), hostname: '127.0.0.1', port: o.port }))
+    this.addresses.push(`http://localhost:${o.port}`)
+    if (o.name) { this.place(); this.addresses.push(`https://${o.name}:${o.port}`) }
+    this.timer = setInterval(() => {
+      const now = Date.now()
+      for (const [t, s] of this.sessions) if (!s.streams.size && s.used < now - SESSION) this.sessions.delete(t)
+      for (const [ip, w] of this.wrong) if (w.since < now - 60000) this.wrong.delete(ip)
+      if (o.name) try { this.place() } catch (e) { console.error((e as Error).message) }
+    }, 10000)
+  }
+  private common(here: boolean) {
+    const o = this.o, names = here ? [`localhost:${o.port}`, `127.0.0.1:${o.port}`] : [`${o.name}:${o.port}`]
+    return {
+      idleTimeout: 0, maxRequestBodySize: 16384, development: false as const,
+      fetch: async (request: Request, server: { requestIP(r: Request): { address: string } | null }) => {
+        let r: Response
+        try {
+          // The names are fixed, so a website cannot point its own name here and read the answers.
+          if (!names.includes(request.headers.get('host') ?? '')) throw new Problem(421, 'Unknown address')
+          const origin = request.headers.get('origin')
+          if (origin !== null && !names.includes(origin.replace(here ? 'http://' : 'https://', ''))) throw new Problem(403, 'Other websites cannot use this')
+          r = await this.answer(request, here, server.requestIP(request)?.address ?? '')
+        } catch (e) {
+          if (!(e instanceof Problem)) console.error('Problem:', e)
+          r = Response.json({ error: e instanceof Problem ? e.message : 'Something went wrong in lazysec; see its window' }, { status: e instanceof Problem ? e.status : 500 })
+        }
+        for (const [k, v] of Object.entries(SAFE)) r.headers.set(k, v)
+        if (!r.headers.has('cache-control')) r.headers.set('cache-control', 'no-store')
+        return r
+      },
+    }
+  }
+  /** HTTPS on the Tailscale address, for the phone. Again when that address or the certificate changes. */
+  private place() {
+    const { name, cert, key, port } = this.o, address = tailscaleAddress()
+    if (!cert || !key) throw new Error('A name needs --cert and --key')
+    if (!address) { if (!this.remote) console.error(`Tailscale is off, so https://${name} does not work yet`); return }
+    const stamp = `${statSync(cert).mtimeMs} ${statSync(key).mtimeMs}`
+    if (this.remote?.address === address && this.remote.stamp === stamp) return
+    const tls = { cert: readFileSync(cert), key: readFileSync(key) }
+    if (this.servers.length > 1) void this.servers.pop()!.stop(true)
+    this.servers.push(Bun.serve({ ...this.common(false), hostname: address, port, tls }))
+    this.remote = { address, stamp }
+  }
+
+  /** One password at a time: each costs 64 MB. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    if (this.waiting >= 5) throw new Problem(429, 'Too many at once. Try again')
+    this.waiting++
+    const next = this.queue.then(work).finally(() => { this.waiting-- })
+    this.queue = next.catch(() => {})
+    return next
+  }
+  private session() { const token = randomBytes(32).toString('base64url'); this.sessions.set(token, { used: Date.now(), streams: new Set() }); return { token } }
+  private end(token: string) { const s = this.sessions.get(token); this.sessions.delete(token); for (const close of s?.streams ?? []) close() }
+
+  private async answer(request: Request, here: boolean, peer: string): Promise<Response> {
+    const url = new URL(request.url), path = url.pathname, method = request.method
+    if (!path.startsWith('/api/')) return this.page(path, method)
+    const body = async (schema: Schema) => {
+      let v: unknown
+      try { v = await request.json() } catch { throw new Problem(400, 'The body must be JSON') }
+      const wrong = problem(schema, v)
+      if (wrong) throw new Problem(400, wrong)
+      return v as Record<string, any>
+    }
+    const given = TOKEN.exec(request.headers.get('authorization') ?? '')?.[1], session = given ? this.sessions.get(given) : undefined, fresh = session && (session.streams.size > 0 || session.used > Date.now() - SESSION)
+    if (path === '/api/state' && method === 'GET') return Response.json({ new: !this.vault.exists, here, session: !!fresh, locked: !this.vault.open, shortest: SHORTEST })
+    if (path === '/api/setup' && method === 'POST') {
+      if (!here) throw new Problem(403, 'Choose the first password on the computer that runs lazysec')
+      const { password } = await body(PASSWORD)
+      if (password.length < SHORTEST) throw new Problem(400, `The password needs at least ${SHORTEST} characters`)
+      if (this.vault.exists) throw new Problem(409, 'There is a password already')
+      await this.inTurn(() => this.vault.create(password))
+      return Response.json(this.session())
+    }
+    if (path === '/api/login' && method === 'POST') {
+      const { password } = await body(PASSWORD), w = this.wrong.get(peer) ?? { count: 0, since: Date.now() }
+      if (!this.vault.exists) throw new Problem(409, 'There is no password yet')
+      if (w.count >= 5) throw new Problem(429, 'Too many wrong passwords. Try again in a minute')
+      w.count++; this.wrong.set(peer, w) // counted before the check, so many at once do not get more tries
+      const was = this.vault.open
+      if (!await this.inTurn(() => this.vault.unlock(password))) throw new Problem(401, 'This password is not right')
+      this.wrong.delete(peer)
+      if (!was && !this.workers.states().length) for (const s of this.vault.servers) this.workers.add(s)
+      return Response.json(this.session())
+    }
+    if (!fresh || !this.vault.open) throw new Problem(401, 'Log in first')
+    session.used = Date.now()
+
+    const id = /^\/api\/servers\/([0-9a-f]{12})(?:\/([a-z]+))?$/.exec(path)
+    switch (`${method} ${id ? `/api/servers/ID${id[2] ? '/' + id[2] : ''}` : path}`) {
+      case 'POST /api/logout': this.end(given!); return Response.json({ ok: true })
+      case 'POST /api/lock': for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close(); this.vault.lock(); return Response.json({ ok: true })
+      case 'GET /api/live': return this.live(given!)
+      case 'POST /api/servers': {
+        const b = await body({ type: 'object', properties: { text: { type: 'string', maxLength: 600 }, name: { type: 'string' }, address: { type: 'string' }, port: { type: 'integer' }, key: { type: 'string' } } })
+        const invite = b.text === undefined ? { name: b.name, address: b.address, port: b.port, key: b.key } as Invite : readInvite(b.text)
+        if (typeof invite === 'string') throw new Problem(400, invite)
+        const wrong = inviteProblem(invite)
+        if (wrong) throw new Problem(400, wrong)
+        const h = await hello(invite)
+        let server
+        try { server = this.vault.add(invite) } catch (e) { throw new Problem(409, (e as Error).message) }
+        this.workers.add(server)
+        return Response.json({ id: server.id, right: h.right })
+      }
+      case 'DELETE /api/servers/ID': if (!this.vault.remove(id![1]!)) throw new Problem(404, 'There is no such server'); this.workers.remove(id![1]!); return Response.json({ ok: true })
+      case 'GET /api/decisions': case 'GET /api/blocks': {
+        const what = path.slice(5), out = await Promise.all(this.workers.states().map(async s => {
+          try { const list = await ask(this.workers.get(s.id).server, `/v1/${what}`); return { server: s.id, text: '', list: (Array.isArray(list) ? list : []).slice(0, 500).map(cleanDecision) } } catch (e) { return { server: s.id, text: (e as Error).message, list: [] } }
+        }))
+        return Response.json(out)
+      }
+      case 'POST /api/block': {
+        const b = await body({ type: 'object', required: ['ip', 'servers', 'hours'], properties: { ip: IP, servers: IDS, hours: { type: 'integer', minimum: 1, maximum: 8760 }, reason: { type: 'string', maxLength: 200 } } })
+        return Response.json(await this.workers.each(this.some(b.servers), s => ask(s, '/v1/blocks', { method: 'POST', body: { ip: b.ip.split('/')[0], hours: b.hours, reason: b.reason ?? '' } })))
+      }
+      case 'POST /api/unblock': {
+        const b = await body({ type: 'object', required: ['ip', 'servers'], properties: { ip: IP, servers: IDS } })
+        return Response.json(await this.workers.each(this.some(b.servers), s => ask(s, `/v1/blocks/${encodeURIComponent(b.ip)}`, { method: 'DELETE' })))
+      }
+    }
+    // One server. The worker checks the right of the key again, and every value.
+    if (id?.[2]) {
+      const link = this.workers.get(id[1]!), what = id[2], clean = CLEAN[what], go = async (path: string, method: string, v?: unknown) => { await ask(link.server, path, { method, body: v }); void link.refresh().catch(() => {}); return Response.json({ ok: true }) }
+      if (method === 'GET' && clean) { const list = await ask(link.server, `/v1/${what}`); return Response.json((Array.isArray(list) ? list : []).slice(0, 1000).map(clean)) }
+      if (method === 'POST') switch (what) {
+        case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }) }
+        case 'limit': { const b = await body({ type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400 } } }); return go(`/v1/limits/${b.id}`, 'PATCH', { count: b.count, within: b.within }) }
+        case 'allow': { const b = await body({ type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$' }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/allowed', 'POST', { ip: b.ip, name: b.name }) }
+        case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }
+        case 'update': return go('/v1/update', 'POST')
+      }
+    }
+    throw new Problem(404, 'There is nothing here')
+  }
+  private some(ids: string[]) { const list = [...new Set(ids)]; if (!list.length) throw new Problem(400, 'Choose at least one server'); for (const i of list) this.workers.get(i); return list }
+
+  /** First everything there is, then what changes. */
+  private live(token: string): Response {
+    const session = this.sessions.get(token)!, text = new TextEncoder()
+    if (session.streams.size >= 10) throw new Problem(429, 'Too many open windows')
+    let close = () => {}
+    return new Response(new ReadableStream<Uint8Array>({
+      start: c => {
+        const send = (v: unknown) => { try { if ((c.desiredSize ?? 0) <= 0) close(); else c.enqueue(text.encode(JSON.stringify(v) + '\n')) } catch { close() } }
+        const stop = this.workers.listen((n: News) => send(n)), beat = setInterval(() => send({ type: 'alive' }), 15000)
+        close = () => { stop(); clearInterval(beat); session.streams.delete(close); session.used = Date.now(); try { c.close() } catch {} }
+        session.streams.add(close)
+        send({ type: 'start', servers: this.workers.states(), events: this.workers.newest() })
+      },
+      cancel: () => close(),
+    }, new ByteLengthQueuingStrategy({ highWaterMark: 4_000_000 })), { headers: { 'content-type': 'application/x-ndjson' } })
+  }
+
+  private async page(path: string, method: string): Promise<Response> {
+    if (method !== 'GET' && method !== 'HEAD') throw new Problem(405, 'Only to read')
+    let name: string
+    try { name = normalize(decodeURIComponent(path)) } catch { throw new Problem(400, 'This address is not valid') }
+    const type = TYPES[extname(name)], file = Bun.file(join(this.o.web, type && !name.includes('\0') ? name : 'index.html'))
+    if (!await file.exists()) throw new Problem(404, type ? 'There is nothing here' : 'The page is not built yet')
+    // Files with a fingerprint in their name never change.
+    return new Response(file, { headers: { 'content-type': type ?? TYPES['.html']!, 'cache-control': /-[A-Z0-9]{8}\.(js|css)$/.test(name) ? 'private, max-age=31536000, immutable' : 'no-cache' } })
+  }
+  close() { clearInterval(this.timer); for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close(); this.vault.lock(); for (const s of this.servers) void s.stop(true) }
+}

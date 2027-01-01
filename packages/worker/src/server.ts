@@ -1,6 +1,6 @@
 /** The HTTP API: only on this server and its Tailscale address, and only with a key. */
 import { networkInterfaces } from 'node:os'
-import { API, ROUTES, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
+import { API, ROUTES, may, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
 import { writeFileSync } from 'node:fs'
 import type { Blocker } from './blocker.ts'
 import { VERSION } from './build.ts'
@@ -115,7 +115,7 @@ export class Api {
       const values = match(route.path, url.pathname)
       if (!values) continue
       if (route.method !== request.method) { other = true; continue }
-      if (route.right === 'write' && key.right !== 'write') throw new Refusal(403, `The key "${key.name}" may only read`)
+      if (!may(key.right, route.right)) throw new Refusal(403, `The key "${key.name}" may only read${key.right === 'block' ? ', block and unblock' : ''}`)
       const given: Record<string, string | number | undefined> = {}
       for (const p of route.parameters ?? []) {
         const raw = p.in === 'path' ? values[p.name] : url.searchParams.get(p.name) ?? undefined
@@ -139,7 +139,7 @@ export class Api {
   private async do(name: RouteName, key: Key, given: Record<string, string | number | undefined>, body: Record<string, unknown>): Promise<unknown> {
     const now = Date.now(), { engine, store } = this, change = (what: string, work: () => void) => { store.together(() => { work(); store.changed(key.name, what, now) }); engine.reload() }
     switch (name) {
-      case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => r.right === 'read' || key.right === 'write').map(([n]) => n), right: key.right satisfies Right } satisfies Hello
+      case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => may(key.right, r.right)).map(([n]) => n), right: key.right satisfies Right } satisfies Hello
       case 'status': return {
         mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, updates: { setting: this.updates?.setting ?? 'off', ...(this.updates?.state() as object | undefined) }, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
         modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [],

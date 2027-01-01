@@ -1,0 +1,71 @@
+import { computed, inject } from '@angular/core'
+import { patchState, signalStore, withComputed, withMethods, withState } from '@ngrx/signals'
+import { get, live, Refused, send, session, type Answer, type Lists, type Seen, type Start, type State } from './api.ts'
+
+const MOST = 500
+export const say = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong'
+
+export const Servers = signalStore({ providedIn: 'root' },
+  withState({ list: [] as State[] }),
+  withComputed(s => ({ names: computed(() => new Map(s.list().map(x => [x.id, x.name]))), sorted: computed(() => s.list().toSorted((a, b) => a.name.localeCompare(b.name))) })),
+  withMethods(s => ({
+    all: (list: State[]) => patchState(s, { list }),
+    put: (x: State) => patchState(s, { list: [...s.list().filter(y => y.id !== x.id), x] }),
+    drop: (id: string) => patchState(s, { list: s.list().filter(x => x.id !== id) }),
+    can: (id: string, what: string) => s.list().find(x => x.id === id)?.can.includes(what) ?? false,
+  })))
+
+export const Events = signalStore({ providedIn: 'root' },
+  withState({ list: [] as Seen[], held: undefined as Seen[] | undefined }),
+  withComputed(s => ({ shown: computed(() => s.held() ?? s.list()), waiting: computed(() => { const h = s.held(); return h ? s.list().filter(e => !h.includes(e)).length : 0 }) })),
+  withMethods(s => ({
+    all: (list: Seen[]) => patchState(s, { list: list.toReversed(), held: undefined }),
+    add: (news: Seen[]) => patchState(s, { list: [...news.toReversed(), ...s.list()].slice(0, MOST) }),
+    drop: (id: string) => patchState(s, { list: s.list().filter(e => e.server !== id), held: s.held()?.filter(e => e.server !== id) }),
+    hold: (on: boolean) => patchState(s, { held: on ? s.list() : undefined }),
+  })))
+
+export const Blocks = signalStore({ providedIn: 'root' },
+  withState({ lists: [] as Lists, what: 'blocks' as 'blocks' | 'decisions', loading: false, text: '' }),
+  withMethods(s => ({
+    async load(what = s.what()) {
+      patchState(s, { what, loading: true, ...(what === s.what() ? {} : { lists: [] }) })
+      try { const lists = await get<Lists>(`/api/${what}`); if (s.what() === what) patchState(s, { lists, text: '' }) } catch (e) { patchState(s, { text: say(e) }) } finally { patchState(s, { loading: false }) }
+    },
+    block: (ip: string, hours: number, reason: string, servers: string[]) => send<Answer[]>('/api/block', { ip, hours, reason, servers }),
+    unblock: (ip: string, servers: string[]) => send<Answer[]>('/api/unblock', { ip, servers }),
+  })))
+
+export const Session = signalStore({ providedIn: 'root' },
+  withState({ start: undefined as Start | undefined, in: false, connected: false, text: '' }),
+  withMethods((s, servers = inject(Servers), events = inject(Events)) => {
+    let stop: AbortController | undefined
+    const leave = () => { stop?.abort(); session.set(''); servers.all([]); events.all([]); patchState(s, { in: false, connected: false }) }
+    const look = async () => { try { const start = await get<Start>('/api/state'); patchState(s, { start, text: '' }); return start } catch (e) { patchState(s, { text: say(e) }); return undefined } }
+    const follow = async () => {
+      stop?.abort(); const mine = stop = new AbortController()
+      for (let wait = 500; !mine.signal.aborted; wait = Math.min(wait * 2, 15000)) {
+        // Many events in one moment are shown together, so an attack does not freeze the page.
+        let news: Seen[] = [], planned: ReturnType<typeof setTimeout> | undefined
+        try {
+          await live(n => {
+            if (n.type === 'start') { servers.all(n.servers); events.all(n.events); patchState(s, { connected: true }); wait = 500 }
+            else if (n.type === 'event') { news.push(n.event); planned ??= setTimeout(() => { events.add(news); news = []; planned = undefined }, 200) }
+            else if (n.type === 'server') servers.put(n.server)
+            else if (n.type === 'removed') { servers.drop(n.id); events.drop(n.id) }
+          }, mine.signal)
+        } catch (e) { if (mine.signal.aborted) return; if (e instanceof Refused && e.status === 401) { leave(); await look(); return } } finally { clearTimeout(planned) }
+        if (mine.signal.aborted) return
+        patchState(s, { connected: false })
+        await new Promise(r => setTimeout(r, wait))
+      }
+    }
+    return {
+      async open() { const start = await look(); if (start?.session) { patchState(s, { in: true }); void follow() } },
+      async enter(password: string) {
+        const { token } = await send<{ token: string }>(s.start()?.new ? '/api/setup' : '/api/login', { password })
+        session.set(token); patchState(s, { in: true }); void look(); void follow()
+      },
+      async leave(all: boolean) { try { await send(all ? '/api/lock' : '/api/logout') } catch {} leave(); await look() },
+    }
+  }))

@@ -221,6 +221,10 @@ describe('keys', () => {
     expect(() => addKey(file, 'laptop', 'read')).toThrow('already')
     expect(() => addKey(file, '../x', 'read')).toThrow('name')
     removeKey(file, 'laptop'); keys.refresh(); expect(keys.find(a)).toBeUndefined()
+    // Workers before 0.4 know only read and write, and refuse a file with anything else.
+    const phone = addKey(file, 'phone', 'block'); keys.refresh(); expect(keys.find(phone)).toMatchObject({ name: 'phone', right: 'block' })
+    expect(JSON.parse(readFileSync(file, 'utf8')).every((k: any) => ['read', 'write'].includes(k.right))).toBe(true)
+    addKey(file, 'other', 'read'); keys.refresh(); expect(keys.find(phone)?.right).toBe('block')
     writeFileSync(file, 'broken'); keys.refresh(); expect(keys.find(a)).toBeUndefined()
     expect(() => readKeys(file)).toThrow()
   })

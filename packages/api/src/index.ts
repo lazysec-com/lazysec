@@ -1,12 +1,16 @@
 /** What the worker and the interface agree on. Within one major version, only add. */
 import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
+export * from './invite.ts'
 
-export const API = { major: 1, minor: 2 } as const
+export const API = { major: 1, minor: 3 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
-export type Right = 'read' | 'write'
+export type Right = 'read' | 'block' | 'write'
+const ORDER: Right[] = ['read', 'block', 'write']
+/** Each right includes the ones before it. */
+export const may = (has: Right, needs: Right) => ORDER.indexOf(has) >= ORDER.indexOf(needs)
 
 export type Hello = { worker: string; api: string; server: string; mode: 'watch' | 'block'; can: string[]; right: Right }
 export type Event = {
@@ -71,13 +75,13 @@ export const ROUTES = {
   decisions: { method: 'GET', path: '/v1/decisions', right: 'read', summary: 'Limits that were reached, and what followed. Newest first', answer: list(DECISION) },
   blocks: { method: 'GET', path: '/v1/blocks', right: 'read', summary: 'Who is blocked now. Newest first', answer: list(DECISION) },
   block: {
-    method: 'POST', path: '/v1/blocks', right: 'write', summary: 'Block an address on every port. For IPv6, its whole /64',
+    method: 'POST', path: '/v1/blocks', right: 'block', summary: 'Block an address on every port. For IPv6, its whole /64',
     body: { type: 'object', required: ['ip'], properties: {
       ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}$' }, hours: { type: 'integer', minimum: 1, maximum: 8760, description: '24 if not given' }, reason: { type: 'string', maxLength: 200 },
       force: { type: 'boolean', description: 'Also if it logged in over SSH lately or belongs to Cloudflare' },
     } },
   },
-  unblock: { method: 'DELETE', path: '/v1/blocks/{ip}', right: 'write', summary: 'Unblock an address', parameters: [{ name: 'ip', in: 'path', schema: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' }, description: 'The address' }] },
+  unblock: { method: 'DELETE', path: '/v1/blocks/{ip}', right: 'block', summary: 'Unblock an address', parameters: [{ name: 'ip', in: 'path', schema: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' }, description: 'The address' }] },
   allowed: { method: 'GET', path: '/v1/allowed', right: 'read', summary: 'Addresses that are never blocked', answer: list(object({ id: number, ip: text, name: text, at: number, by: text })) },
   allow: {
     method: 'POST', path: '/v1/allowed', right: 'write', summary: 'Never block an address or a network. Also unblocks it',

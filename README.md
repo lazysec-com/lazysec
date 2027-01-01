@@ -4,7 +4,7 @@
 
 See what is happening on your servers in real time, understand it in plain words, and block it.
 
-> **Early work.** There is only the worker so far. It watches, and blocks in the firewall if you turn that on. The interface comes next.
+> **Early work.** The worker watches, and blocks in the firewall if you turn that on. The interface runs from this folder; a download comes later.
 
 ## The worker
 
@@ -12,7 +12,7 @@ See what is happening on your servers in real time, understand it in plain words
 
 - It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
-- Every request needs a key. Keys have a name and may only read, or also change things.
+- Every request needs a key. Keys have a name and a right: only read, also block and unblock, or change everything.
 - Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines. Once an hour it asks GitHub for a newer version, unless updates are off.
 
 ### Install
@@ -90,4 +90,32 @@ bash tests/release.sh                # the release script, with a stand-in for G
 bash build-worker.sh                 # dist/: unpack it on a server, then: sudo ./lazysec-worker/lazysec-worker install
 ```
 
-Apache 2.0. Please report security problems privately, not in an issue.
+## The interface
+
+A web page that runs on your own computer and talks to your workers over Tailscale. Your servers' keys stay in one file, encrypted with your password; the browser never gets them.
+
+```
+./start.sh                           # opens http://localhost:9120
+```
+
+On each server, make a key and paste the text it prints:
+
+```
+sudo lazysec-worker key add mac --block    # or --read, or --write for full access
+```
+
+| Key | May |
+|---|---|
+| `--read` | Only look |
+| `--block` | Also block and unblock |
+| `--write` | Also change rules, limits and allowed addresses, and start an update |
+
+To use it on your phone, over Tailscale only, you need a name that points to the Tailscale address of this computer, and a certificate for it:
+
+```
+./start.sh --name lazysec.example.com --cert fullchain.pem --key privkey.pem
+```
+
+Then open `https://lazysec.example.com:9120` on the phone, and choose "Add to Home Screen". Choose the first password on the computer itself.
+
+Apache 2.0. The components in `web/libs/ui` come from spartan-ng (MIT). Please report security problems privately, not in an issue.

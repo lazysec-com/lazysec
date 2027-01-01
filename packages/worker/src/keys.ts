@@ -8,13 +8,15 @@ const hash = (key: string) => createHash('sha256').update(key).digest('hex')
 
 export function readKeys(file: string): Key[] {
   if (!existsSync(file)) return []
-  const keys = JSON.parse(readFileSync(file, 'utf8')) as Key[]
+  const keys = JSON.parse(readFileSync(file, 'utf8')) as (Key & { block?: boolean })[]
   if (!Array.isArray(keys) || keys.some(k => !/^[a-f0-9]{64}$/.test(k.hash) || !['read', 'write'].includes(k.right) || typeof k.name !== 'string')) throw new Error(`${file} is damaged`)
-  return keys
+  return keys.map(({ block, ...k }) => ({ ...k, right: block && k.right === 'read' ? 'block' : k.right }))
 }
+/** Workers before 0.4 do not know the right to block: they refuse the whole file. For them it is a key that reads. */
+const stored = (k: Key) => k.right === 'block' ? { ...k, right: 'read', block: true } : k
 function save(file: string, keys: Key[]) {
   const next = `${file}.new`
-  writeFileSync(next, JSON.stringify(keys, null, 1) + '\n', { mode: 0o640, flag: 'w' })
+  writeFileSync(next, JSON.stringify(keys.map(stored), null, 1) + '\n', { mode: 0o640, flag: 'w' })
   chmodSync(next, 0o640)
   const folder = statSync(file.slice(0, file.lastIndexOf('/')) || '/') // the service reads it through the group of the folder
   if (process.getuid?.() === 0) chownSync(next, 0, folder.gid)
