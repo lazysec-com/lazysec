@@ -66,6 +66,7 @@ export const Session = signalStore({ providedIn: 'root' },
         const { token } = await send<{ token: string }>(s.start()?.new ? '/api/setup' : '/api/login', { password })
         session.set(token); patchState(s, { in: true }); void look(); void follow()
       },
+      async reset() { await send('/api/reset', { confirm: 'remove all servers' }); leave(); await look() },
       async leave(all: boolean) { try { await send(all ? '/api/lock' : '/api/logout') } catch {} leave(); await look() },
     }
   }))

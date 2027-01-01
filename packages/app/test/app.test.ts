@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeInvite } from '@lazysec/api'
@@ -142,6 +142,15 @@ describe('locking', () => {
   })
   test('after a restart the password brings the servers back', async () => {
     app.close(); app = start(); token = (await json(call('/api/login', { password: PASSWORD }))).token; expect(app.workers.states()).toHaveLength(1)
+  })
+  test('a forgotten password: everything goes, after a clear yes, and the old file is kept', async () => {
+    const before = readFileSync(file, 'utf8')
+    for (const b of [{}, { confirm: 'yes' }]) expect((await call('/api/reset', b, { as: '' })).status).toBe(400)
+    expect((await call('/api/reset', { confirm: 'remove all servers' }, { as: '', headers: { origin: 'http://evil.example' } })).status).toBe(403); expect(app.workers.states()).toHaveLength(1)
+    expect((await call('/api/reset', { confirm: 'remove all servers' }, { as: '' })).status).toBe(200)
+    expect((await call('/api/blocks')).status).toBe(401); expect(app.workers.states()).toHaveLength(0); expect(await json(call('/api/state'))).toMatchObject({ new: true, locked: true })
+    const old = readdirSync(join(temp, 'data')).filter(f => f.includes('.old-')); expect(old).toHaveLength(1); expect(readFileSync(join(temp, 'data', old[0]!), 'utf8')).toBe(before)
+    expect((await call('/api/setup', { password: PASSWORD }, { as: '' })).status).toBe(200)
   })
   test('five wrong passwords close the door for a minute, also when sent together', async () => {
     const all = await Promise.all(Array.from({ length: 9 }, () => call('/api/login', { password: 'wrong wrong wrong' }))), codes = all.map(r => r.status)

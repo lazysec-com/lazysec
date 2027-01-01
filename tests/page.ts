@@ -77,6 +77,10 @@ try {
   await step('a reload keeps the session; locking ends it, and the password brings everything back', async () => {
     await cdp('Page.reload'); await sees('web-1'); await press('Lock'); await sees('Lock lazysec?'); await press('Lock', open); await sees('Unlock'); await fill('#password', 'not the password'); await press('Unlock'); await sees('not right'); await fill('#password', PASSWORD); await press('Unlock'); await sees('web-1')
   })
+  await step('a forgotten password: cancelling keeps everything, a yes starts again', async () => {
+    await press('Lock'); await press('Lock', open); await sees('Forgot the password?'); await press('Forgot the password?'); await sees('also removes all saved servers', open); await picture('forgot'); await press('Cancel', open); await sees('Unlock')
+    await press('Forgot the password?'); await press('Clear password and servers', open); await sees('Choose a password'); await fill('#password', PASSWORD); await fill('#again', PASSWORD); await press('Start'); await sees('Connection text'); if (app.workers.states().length) throw new Error('a server is left')
+  })
   await step('nothing was refused by the content policy, and nothing crashed', async () => { const bad = problems.filter(p => !/status of (400|401)/.test(p)); if (bad.length) throw new Error(bad.join('\n')) })
   if (process.argv.includes('--stay')) { console.log(`http://localhost:${PORT} with the password "${PASSWORD}". Stop with Ctrl+C`); await new Promise(() => {}) }
 } finally { browser.kill(); await browser.exited; app.close(); one.close(); two.close(); rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }

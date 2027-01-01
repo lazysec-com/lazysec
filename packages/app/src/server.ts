@@ -92,6 +92,8 @@ export class App {
   private session() { const token = randomBytes(32).toString('base64url'); this.sessions.set(token, { used: Date.now(), streams: new Set() }); return { token } }
   private end(token: string) { const s = this.sessions.get(token); this.sessions.delete(token); for (const close of s?.streams ?? []) close() }
 
+  private endAll() { for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close() }
+
   private async answer(request: Request, here: boolean, peer: string): Promise<Response> {
     const url = new URL(request.url), path = url.pathname, method = request.method
     if (!path.startsWith('/api/')) return this.page(path, method)
@@ -123,13 +125,20 @@ export class App {
       if (!was && !this.workers.states().length) for (const s of this.vault.servers) this.workers.add(s)
       return Response.json(this.session())
     }
+    if (path === '/api/reset' && method === 'POST') {
+      // Without a password, so only here: whoever uses this computer could remove the file as well.
+      if (!here) throw new Problem(403, 'This is only possible on the computer that runs lazysec')
+      await body({ type: 'object', required: ['confirm'], properties: { confirm: { type: 'string', enum: ['remove all servers'] } } })
+      await this.inTurn(async () => { this.endAll(); this.vault.reset() })
+      return Response.json({ ok: true })
+    }
     if (!fresh || !this.vault.open) throw new Problem(401, 'Log in first')
     session.used = Date.now()
 
     const id = /^\/api\/servers\/([0-9a-f]{12})(?:\/([a-z]+))?$/.exec(path)
     switch (`${method} ${id ? `/api/servers/ID${id[2] ? '/' + id[2] : ''}` : path}`) {
       case 'POST /api/logout': this.end(given!); return Response.json({ ok: true })
-      case 'POST /api/lock': for (const t of [...this.sessions.keys()]) this.end(t); this.workers.close(); this.vault.lock(); return Response.json({ ok: true })
+      case 'POST /api/lock': this.endAll(); this.vault.lock(); return Response.json({ ok: true })
       case 'GET /api/live': return this.live(given!)
       case 'POST /api/servers': {
         const b = await body({ type: 'object', properties: { text: { type: 'string', maxLength: 600 }, name: { type: 'string' }, address: { type: 'string' }, port: { type: 'integer' }, key: { type: 'string' } } })

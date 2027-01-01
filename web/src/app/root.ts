@@ -24,11 +24,19 @@ export const features = [withComponentInputBinding()]
             <p class="text-sm text-muted-foreground">At least {{ s.shortest }} characters. It cannot be recovered: without it, you add your servers again.</p></div> }
           @if (problem()) { <p role="alert" class="text-sm text-destructive">{{ problem() }}</p> }
           <button hlmBtn size="lg" type="submit" [disabled]="busy()">{{ busy() ? 'One moment…' : s.new ? 'Start' : s.locked ? 'Unlock' : 'Log in' }}</button>
-        </form> } }
+        </form>
+        @if (!s.new) { @if (s.here) { <button hlmBtn variant="link" class="justify-self-start !px-0 text-muted-foreground" (click)="problem.set(''); forgot.showModal()">Forgot the password?</button> }
+          @else { <p class="text-sm text-muted-foreground">Forgot the password? Clear it on the computer that runs lazysec.</p> } }
+      } }
+      <dialog #forgot aria-labelledby="forgot-title"><h2 id="forgot-title" class="text-base font-medium">Clear the password?</h2>
+        <p class="mt-2 text-sm text-muted-foreground">This also removes all saved servers and their keys, because only the password can open them. You choose a new password and add your servers again.</p>
+        <p class="mt-2 text-sm text-muted-foreground">The servers themselves do not change and keep working.</p>
+        <div class="mt-5 flex justify-end gap-2"><button hlmBtn variant="ghost" autofocus (click)="forgot.close()">Cancel</button><button hlmBtn variant="destructive" [disabled]="busy()" (click)="forgot.close(); clear()">Clear password and servers</button></div></dialog>
     </main>`,
 })
 export class Login {
   protected session = inject(Session); protected problem = signal(''); protected busy = signal(false); protected again: HTMLInputElement | undefined
+  protected async clear() { this.busy.set(true); try { await this.session.reset() } catch (e) { this.problem.set(say(e)) } finally { this.busy.set(false) } }
   protected async go(password: string, again: string | undefined) {
     const s = this.session.start()!
     if (s.new && password !== again) return this.problem.set('The two passwords are not the same')

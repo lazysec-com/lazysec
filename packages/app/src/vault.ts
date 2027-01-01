@@ -46,6 +46,12 @@ export class Vault {
   }
   lock() { this.key?.fill(0); this.key = undefined; this.list = [] }
 
+  /** For a forgotten password. The old file stays beside the new one: it opens only with the old password. */
+  reset() {
+    this.lock()
+    if (this.exists) renameSync(this.file, `${this.file}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  }
+
   add(i: Invite): Server {
     const wrong = inviteProblem(i)
     if (wrong) throw new Error(wrong)
