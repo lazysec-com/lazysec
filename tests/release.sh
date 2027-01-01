@@ -29,6 +29,8 @@ refuses() { local want=$1; shift; if "$@" >"$W/out" 2>&1; then echo "should have
 refuses 'no signing key' ./release.sh "$V"
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"; echo "lazysec namespaces=\"lazysec-release\" $(cut -d' ' -f1,2 "$W/key.pub")" >install/release-signers
 refuses 'not committed' ./release.sh "$V"; git add -A; git commit -qm key; refuses 'Push first' ./release.sh "$V"; git push -q origin main; git rev-parse HEAD >"$GH/commit"
+bun=$(command -v bun); plain="$W/bin:/usr/bin:/bin:/usr/sbin:/sbin"; refuses 'Bun is missing' env PATH="$plain" ./release.sh "$V"
+mkdir -p "$W/.bun/bin"; ln -s "$bun" "$W/.bun/bin/bun"; refuses 'another version' env PATH="$plain" ./release.sh 99.0.0; rm "$W/.bun/bin/bun"
 touch "$GH/noaccess"; refuses 'cannot publish to' ./release.sh "$V"; rm "$GH/noaccess"
 touch "$GH/old"; refuses 'brew upgrade gh' ./release.sh "$V"; rm "$GH/old"; refuses 'another version' ./release.sh 99.0.0; echo failure >"$GH/check"; refuses 'not green' ./release.sh "$V"; echo success >"$GH/check"
 refuses 'New in' bash -c "echo n | ./release.sh $V"; [ -z "$(git tag)" ]
