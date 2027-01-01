@@ -1,12 +1,13 @@
-import { Component, inject, signal } from '@angular/core'
+import { Component, computed, inject, signal } from '@angular/core'
 import { RouterLink, RouterLinkActive, RouterOutlet, type Routes, withComponentInputBinding } from '@angular/router'
 import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
+import { Address, Suspects } from './more.ts'
 import { Blocked, Live, OneServer, ServerList } from './pages.ts'
-import { say, Session } from './stores.ts'
+import { say, Servers, Session } from './stores.ts'
 
-export const routes: Routes = [{ path: '', component: Live, title: 'Live · lazysec' }, { path: 'blocked', component: Blocked, title: 'Blocked · lazysec' }, { path: 'servers', component: ServerList, title: 'Servers · lazysec' }, { path: 'servers/:id', component: OneServer, title: 'Server · lazysec' }, { path: '**', redirectTo: '' }]
+export const routes: Routes = [{ path: '', component: Live, title: 'Live · lazysec' }, { path: 'blocked', component: Blocked, title: 'Blocked · lazysec' }, { path: 'suspects', component: Suspects, title: 'Suspects · lazysec' }, { path: 'address', component: Address, title: 'Look up · lazysec' }, { path: 'address/:ip', component: Address, title: 'Look up · lazysec' }, { path: 'servers', component: ServerList, title: 'Servers · lazysec' }, { path: 'servers/:id', component: OneServer, title: 'Server · lazysec' }, { path: '**', redirectTo: '' }]
 export const features = [withComponentInputBinding()]
 
 @Component({
@@ -52,8 +53,8 @@ export class Login {
       <div class="mx-auto flex min-h-dvh max-w-6xl flex-col sm:flex-row">
         <nav class="fixed inset-x-0 bottom-0 z-10 flex border-t bg-background pb-[env(safe-area-inset-bottom)] sm:sticky sm:top-0 sm:h-dvh sm:w-44 sm:flex-col sm:gap-1 sm:border-t-0 sm:border-r sm:p-4" aria-label="Main">
           <p class="mb-4 hidden px-3 text-lg font-semibold tracking-tight sm:block">lazysec</p>
-          @for (l of LINKS; track l[0]) { <a [routerLink]="l[0]" routerLinkActive="!text-foreground sm:bg-muted font-medium" [routerLinkActiveOptions]="{ exact: l[0] === '/' }" ariaCurrentWhenActive="page" class="flex-1 px-3 py-3.5 text-center text-sm text-muted-foreground hover:text-foreground sm:flex-none sm:rounded-lg sm:py-2 sm:text-left">{{ l[1] }}</a> }
-          <button class="flex-1 px-3 py-3.5 text-sm text-muted-foreground hover:text-foreground sm:mt-auto sm:flex-none sm:py-2 sm:text-left" (click)="out.showModal()">Lock</button>
+          @for (l of LINKS; track l[0]) { <a [routerLink]="l[0]" routerLinkActive="!text-foreground sm:bg-muted font-medium" [routerLinkActiveOptions]="{ exact: l[0] === '/' }" ariaCurrentWhenActive="page" class="flex-auto px-1 py-3.5 text-center text-xs whitespace-nowrap text-muted-foreground hover:text-foreground sm:flex-none sm:px-3 sm:text-sm sm:rounded-lg sm:py-2 sm:text-left">{{ l[1] }}@if (l[0] === '/suspects' && suspects()) { <span class="ml-1 rounded-full bg-destructive px-1.5 py-0.5 text-[0.65rem] font-medium text-background" [attr.aria-label]="suspects() + ' to check'">{{ suspects() }}</span> }</a> }
+          <button class="flex-auto px-1 py-3.5 text-xs text-muted-foreground hover:text-foreground sm:mt-auto sm:flex-none sm:px-3 sm:text-sm sm:py-2 sm:text-left" (click)="out.showModal()">Lock</button>
         </nav>
         <main class="min-w-0 flex-1 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-24 sm:p-6">
           @if (!session.connected()) { <p role="status" class="mb-4 rounded-lg bg-muted px-3 py-2 text-sm">Connecting to lazysec…</p> }
@@ -65,6 +66,7 @@ export class Login {
     } @else { <app-login /> }`,
 })
 export class Root {
-  protected session = inject(Session); protected LINKS = [['/', 'Live'], ['/blocked', 'Blocked'], ['/servers', 'Servers']] as const
+  protected session = inject(Session); protected LINKS = [['/', 'Live'], ['/suspects', 'Suspects'], ['/blocked', 'Blocked'], ['/address', 'Look up'], ['/servers', 'Servers']] as const; private servers = inject(Servers)
+  protected suspects = computed(() => this.servers.list().reduce((n, s) => n + (s.state === 'online' ? s.suspects : 0), 0))
   constructor() { void this.session.open(); this.session.wait() }
 }

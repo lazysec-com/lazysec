@@ -13,21 +13,31 @@ function element({ ip, seconds }: Block): { set: string; text: string; value: st
 }
 
 /** The whole table, replaced in one step: there is no moment without it. */
-export function table(blocks: Block[], port: number): string {
+export function table(blocks: Block[], port: number, worst: string[] = []): string {
   const of = (set: string) => { const list = blocks.map(element).filter(e => e.set === set).map(e => e.text); return list.length ? `elements = { ${list.join(', ')} }` : '' }
+  const listed = (v6: boolean) => { const list = worst.map(ip => address(ip)).filter(ip => ip && ip.includes(':') === v6); return list.length ? `elements = { ${list.join(', ')} }` : '' }
   return `add table ${TABLE}
 delete table ${TABLE}
 table ${TABLE} {
   set blocked4 { type ipv4_addr; flags timeout; size 100000; ${of('blocked4')} }
   set blocked6 { type ipv6_addr; flags timeout; size 100000; ${of('blocked6')} }
+  set list4 { type ipv4_addr; ${listed(false)} }
+  set list6 { type ipv6_addr; ${listed(true)} }
   chain incoming {
     # Before Docker's own rules (-100), which would otherwise pass its published ports around this one.
     type filter hook prerouting priority -150; policy accept;
     iif "lo" accept
     iifname "tailscale*" accept
     ip daddr 100.64.0.0/10 tcp dport ${port} drop comment "lazysec API: only through Tailscale"
+    # Answers to connections that this server opened itself.
+    ct direction reply accept
     ip saddr @blocked4 counter drop
     ip6 saddr & ffff:ffff:ffff:ffff:: @blocked6 counter drop
+    # A list from others, so only what reaches services: a tunnel such as Tailscale's must go on working.
+    ip saddr @list4 meta l4proto tcp counter drop
+    ip6 saddr @list6 meta l4proto tcp counter drop
+    ip saddr @list4 udp dport 443 counter drop
+    ip6 saddr @list6 udp dport 443 counter drop
   }
 }
 `
@@ -36,6 +46,11 @@ table ${TABLE} {
 export class Firewall {
   state: 'on' | 'off' | 'problem' = 'off'
   text = ''
+  /** Packets that the list stopped. */
+  get stopped() { return this.before + this.counted }
+  private before = 0
+  private counted = 0
+  private stamp = ''
   /** The first time it is always written anew: the port or the rules may have changed since. */
   private written = false
   private busy: Promise<unknown> = Promise.resolve()
@@ -65,19 +80,24 @@ export class Firewall {
     }
   }
 
+  /** Who is blocked there, or undefined if the table is not as it should be. Without the long list, which only this program writes. */
   private async current(): Promise<Set<string> | undefined> {
-    let all: { nftables: Record<string, any>[] }
-    try { all = JSON.parse(await this.nft(['-j', 'list', 'table', ...TABLE.split(' ')])) } catch (e) { if (/No such file|does not exist/.test((e as Error).message)) return; throw e }
-    if (!all.nftables.some(x => x.chain?.name === 'incoming') || all.nftables.filter(x => x.rule).length !== 5) return
-    return new Set(all.nftables.filter(x => x.set).flatMap(x => x.set.elem ?? []).map(e => address(String(e.elem?.val ?? e)) ?? ''))
+    const list = async (what: string) => (JSON.parse(await this.nft(['-j', 'list', ...what.split(' ')])) as { nftables: Record<string, any>[] }).nftables
+    try {
+      const [chain, four, six] = await Promise.all([list(`chain ${TABLE} incoming`), list(`set ${TABLE} blocked4`), list(`set ${TABLE} blocked6`)]), rules = chain.filter(x => x.rule).map(x => x.rule.expr as Record<string, any>[])
+      this.counted = rules.filter(r => /"@list[46]"/.test(JSON.stringify(r))).reduce((n, r) => n + Number(r.find(x => x.counter)?.counter?.packets ?? 0), 0)
+      if (rules.length !== 10) return
+      return new Set([...four, ...six].filter(x => x.set).flatMap(x => x.set.elem ?? []).map(e => address(String(e.elem?.val ?? e)) ?? ''))
+    } catch (e) { if (/No such file|does not exist/.test((e as Error).message)) return; throw e }
   }
   /** Makes the firewall equal to the list, also after a restart or when another program emptied it. */
-  sync(list: () => Block[]) {
+  sync(list: () => Block[], worst: () => { stamp: string; ips: string[] } = () => ({ stamp: '', ips: [] })) {
     return this.tell(async () => {
-      const now = this.written ? await this.current() : undefined, want = list(), names = new Set(want.map(b => element(b).value))
-      if (now && now.size === names.size && [...now].every(x => names.has(x))) return
-      await this.nft(['-f', '-'], table(want, this.port))
-      this.written = true
+      const now = this.written ? await this.current() : undefined, want = list(), names = new Set(want.map(b => element(b).value)), bad = worst()
+      if (now && bad.stamp === this.stamp && now.size === names.size && [...now].every(x => names.has(x))) return
+      await this.nft(['-f', '-'], table(want, this.port, bad.ips))
+      this.before += this.counted; this.counted = 0
+      this.written = true; this.stamp = bad.stamp
     })
   }
   /** In a flood, all blocks that come in while nft is busy go into the next call together. */

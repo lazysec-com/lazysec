@@ -138,6 +138,13 @@ describe('three levels', () => {
     const r = await json(call('/api/block', { ip: '203.0.113.9', hours: 24, servers: [id()] })); expect(r).toEqual([{ server: id(), ok: false, text: 'This server only watches. Blocking is turned on in its config.toml' }])
     expect((await call('/api/block', { ip: '203.0.113.9', hours: 24, servers: [] })).status).toBe(400); expect((await call('/api/block', { ip: '203.0.113.9', hours: 24, servers: ['aaaaaaaaaaaa'] })).status).toBe(404)
   })
+  test('suspects, lookups, previews and who is blocked', async () => {
+    const id = app.workers.states()[0]!.id, now = Date.now(); store.addDecision({ ip: '192.0.2.150', at: now, until: now + 60000, rule: 'x', reason: 'x', state: 'blocked', why: '' }); store.allow('192.0.2.160/30', 'office', 'x', now)
+    await Bun.sleep(1600); expect(await json(call('/api/standing', { ips: ['192.0.2.150', '192.0.2.161', '192.0.2.170'] }))).toEqual({ [id]: { '192.0.2.150': 'blocked', '192.0.2.161': 'allowed' } })
+    expect(await json(call('/api/lookup', { ip: '192.0.2.150' }))).toMatchObject([{ server: id, found: { ip: '192.0.2.150', state: 'blocked' } }]); expect((await call('/api/lookup', { ip: '../v1/status' })).status).toBe(400)
+    for (const p of ['/api/suspects', '/api/ranges']) expect(await json(call(p))).toEqual([{ server: id, text: '', list: [] }])
+    expect(await json(call(`/api/servers/${id}/preview`, {}))).toMatchObject({ added: 0, gone: 0 }); expect((await call(`/api/servers/${id}/abuse`, { key: 'no key' })).status).toBe(400)
+  })
   test('read: only looks', async () => {
     await swap(read); expect((await json(call('/api/unblock', { ip: '203.0.113.9', servers: [id()] })))[0].text).toContain('may only read'); expect((await json(call('/api/decisions')))[0].text).toBe('')
   })

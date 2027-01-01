@@ -1,13 +1,16 @@
 /** The HTTP API: only on this server and its Tailscale address, and only with a key. */
 import { networkInterfaces } from 'node:os'
-import { API, ROUTES, may, openapi, problem, type Event, type Hello, type Right, type Route, type RouteName } from '@lazysec/api'
+import { API, ROUTES, may, range, openapi, problem, type Event, type Amount, type Hello, type Lookup, type Right, type Route, type RouteName } from '@lazysec/api'
 import { writeFileSync } from 'node:fs'
-import type { Blocker } from './blocker.ts'
+import type { Abuse } from './abuse.ts'
+import { crawler, type Blocker } from './blocker.ts'
 import type { Catalog } from './catalog.ts'
 import { VERSION } from './build.ts'
 import type { Engine } from './engine.ts'
-import { LOOPBACK, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
+import { INTERNAL, LOOPBACK, PROXIES, SHARED, TAILSCALE, address, inside, network, visitor, type Net } from './ip.ts'
 import type { Key, Keys } from './keys.ts'
+import type { Names } from './names.ts'
+import { preview } from './preview.ts'
 import type { Store } from './store.ts'
 import type { Sources } from './sources.ts'
 
@@ -36,11 +39,14 @@ export class Api {
   sources: Sources | undefined
   blocker: Blocker | undefined
   catalog: Catalog | undefined
+  abuse: Abuse | undefined
+  names: Names | undefined
+  private trying = false
   private version = 0
   private asked = 0
   /** How updates stand, and how to ask for one. Undefined if this build cannot update itself. */
   updates: { setting: string; state: () => unknown; request: string } | undefined
-  constructor(private engine: Engine, private store: Store, private keys: Keys, readonly port: number, private name: string, private tailscale: boolean, private find = tailscaleAddress) {
+  constructor(private engine: Engine, private store: Store, private keys: Keys, readonly port: number, private name: string, private tailscale: boolean, private find = tailscaleAddress, private own: () => Net[] = ownAddresses) {
     this.listen('127.0.0.1')
     this.place()
     this.timers.push(setInterval(() => this.place(), 5000), setInterval(() => this.check(), 1000), setInterval(() => this.beat(), HEARTBEAT))
@@ -81,7 +87,7 @@ export class Api {
   private check() {
     this.keys.refresh()
     const version = this.store.version()
-    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync() } // changed by a command
+    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync(); void this.names?.look(Date.now()) } // changed by a command
     for (const v of this.viewers) if (!this.keys.valid(v.key)) this.end(v)
     for (const [ip, w] of this.wrong) if (w.since < Date.now() - 60000) this.wrong.delete(ip)
   }
@@ -149,7 +155,7 @@ export class Api {
     switch (name) {
       case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => may(key.right, r.right)).map(([n]) => n), right: key.right satisfies Right } satisfies Hello
       case 'status': return {
-        mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, updates: { setting: this.updates?.setting ?? 'off', ...(this.updates?.state() as object | undefined) }, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
+        mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, suspects: engine.people.list(ip => this.blocked(ip, now)).filter(s => s.level !== 'wrong' && !s.blocked).length, abuse: this.abuseState(), updates: { setting: this.updates?.setting ?? 'off', ...(this.updates?.state() as object | undefined) }, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
         modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [], docker: { ...(this.sources?.docker ?? { state: 'missing', text: '' }), containers: this.sources?.containers.length ?? 0 },
       }
       case 'events': return store.events({ ...given, ip: given.ip === undefined ? undefined : address(String(given.ip)) ?? '', limit: Number(given.limit ?? 100) })
@@ -165,7 +171,9 @@ export class Api {
         return
       }
       case 'unblock': {
-        const ip = address(String(given.ip).split('/')[0]!), ended = ip && this.blocker ? await this.blocker.unblock([network(visitor(ip))!], `unblocked by ${key.name}`) : []
+        const ip = address(String(given.ip).split('/')[0]!), ended = ip && this.blocker ? await this.blocker.unblock([network(visitor(ip))!], `unblocked by ${key.name}`) : [], listed = ip && this.abuse?.has(ip)
+        if (listed) await this.abuse!.skip(ip)
+        if (listed && !ended.length) { store.changed(key.name, `unblocked ${ip}, which is on the AbuseIPDB list`, now); return }
         if (!ended.length) throw new Refusal(404, 'This address is not blocked')
         store.changed(key.name, `unblocked ${ended.join(', ')}`, now)
         return
@@ -195,9 +203,55 @@ export class Api {
       }
       case 'limits': return engine.listLimits()
       case 'limit': {
-        const limit = engine.limits.get(String(given.id)), count = Number(body.count), within = Number(body.within)
-        if (!limit) throw new Refusal(404, 'There is no such limit')
-        return change(`limit ${limit.id} set to ${count} in ${within} seconds`, () => store.set('limit', limit.id, limit.count === count && limit.within === within ? undefined : { count, within }))
+        const id = String(given.id), want = this.amount(id, body), limit = engine.limits.get(id)!, same = (['count', 'within', 'hours', 'suspect'] as const).every(k => want[k] === limit[k])
+        return change(`limit ${id} set to ${want.count} in ${want.within} seconds, for ${want.hours} hours${want.suspect ? `, ${want.suspect} for suspects` : ''}`, () => store.set('limit', id, same ? undefined : want))
+      }
+      case 'preview': {
+        if (this.trying) throw new Refusal(429, 'Another preview is still running. Try again in a moment')
+        const limits = new Map((body.limits as Record<string, unknown>[] | undefined ?? []).map(l => [String(l.id), this.amount(String(l.id), l)]))
+        this.trying = true
+        try { return await preview(engine, store, this.own, limits, now, crawler) } finally { this.trying = false }
+      }
+      case 'names': return store.names().map(({ found: _, ...n }) => n)
+      case 'allowName': {
+        const host = String(body.host).toLowerCase()
+        change(`allowed the address of ${host} (${body.name})`, () => { if (!store.allowName(host, String(body.name), key.name, now)) throw new Refusal(400, 'This is already on the list') })
+        return void await this.names?.look(now)
+      }
+      case 'disallowName': change(`removed an allowed host name`, () => { const host = store.disallowName(Number(given.id)); if (!host) throw new Refusal(404, 'There is no such entry') }); return
+      case 'ranges': return store.ranges(now)
+      case 'endRange': {
+        const r = store.ranges(now).find(r => r.id === Number(given.id))
+        if (!r) throw new Refusal(404, 'This network is not watched')
+        return change(`stopped watching ${r.net}`, () => store.endRange(r.net, now))
+      }
+      case 'suspects': return engine.people.list(ip => this.blocked(ip, now))
+      case 'checked': {
+        const who = visitor(address(String(given.ip).split('/')[0]!) ?? '')
+        if (!engine.people.done(who, now)) throw new Refusal(404, 'This is not a suspect')
+        engine.people.save(); store.changed(key.name, `looked at the suspect ${who}`, now)
+        return
+      }
+      case 'lookup': return this.lookup(this.one(given.ip), now)
+      case 'score': {
+        const ip = this.one(given.ip), got = this.abuse ? await this.abuse.look(ip) : 'This server cannot ask AbuseIPDB'
+        if (typeof got === 'string') throw new Refusal(409, got)
+        return got
+      }
+      case 'abuse': return this.abuse?.facts() ?? {}
+      case 'setAbuse': {
+        if (!this.abuse) throw new Refusal(409, 'This server cannot ask AbuseIPDB')
+        const wrong = await this.abuse.change(body)
+        if (wrong) throw new Refusal(409, wrong)
+        const what = Object.entries(body).map(([k, v]) => k === 'key' ? v ? 'a new key' : 'the key was removed' : `${({ report: 'reports', list: 'its list', daily: 'requests a day', attack: 'score after one attack', other: 'score after missing pages' } as Record<string, string>)[k]} ${v === true ? 'on' : v === false ? 'off' : v}`)
+        if (what.length) store.changed(key.name, `AbuseIPDB: ${what.join(', ')}`, now)
+        return
+      }
+      case 'retract': {
+        const ip = this.one(given.ip), wrong = this.abuse ? await this.abuse.retract(ip) : 'This server cannot ask AbuseIPDB'
+        if (wrong) throw new Refusal(409, wrong)
+        store.changed(key.name, `deleted the reports about ${ip} at AbuseIPDB`, now)
+        return
       }
       case 'update':
         if (!this.updates) throw new Refusal(409, 'This build cannot update itself')
@@ -210,6 +264,28 @@ export class Api {
       case 'changes': return store.changes()
       case 'openapi': return openapi(VERSION)
       case 'live': throw new Error('handled before')
+    }
+  }
+
+  /** Only the other settings that were given change; a limit without a number for suspects does not get one. */
+  private amount(id: string, body: Record<string, unknown>): Amount {
+    const limit = this.engine.limits.get(id)
+    if (!limit) throw new Refusal(404, 'There is no such limit')
+    const now = this.engine.limit(limit)
+    return { count: Number(body.count), within: Number(body.within), hours: Number(body.hours ?? now.hours), suspect: !limit.suspect ? 0 : Number(body.suspect ?? now.suspect) }
+  }
+  private blocked(who: string, now: number) { return this.store.decisionsOf(who, now - 400 * 86400000).some(d => d.state === 'blocked' && d.until > now) }
+  private abuseState() { const f = this.abuse?.settings(); return f?.key ? 'on' : 'off' }
+  private one(ip: unknown) { const a = address(String(ip).split('/')[0]!); if (!a) throw new Refusal(400, 'This is not an IP address'); return a }
+  /** What this server knows, without asking anybody. */
+  private lookup(ip: string, now: number): Lookup {
+    const { engine, store } = this, who = visitor(ip), decisions = store.decisionsOf(who, now - 400 * 86400000).slice(0, 20), block = decisions.find(d => d.state === 'blocked' && d.until > now), listed = this.abuse?.has(ip) ?? false, spared = engine.protected(ip, now)
+    const counts = new Map<string, number>(), { total, rules } = store.countsOf(ip)
+    for (const r of rules) counts.set(r.rule, r.n)
+    const r = engine.ranges.get(range(ip)), careful = inside(ip, SHARED) ? 'A VPN address that many people share: blocked for one hour only' : inside(ip, PROXIES) ? "One of Cloudflare's own servers, shared by many websites and visitors" : inside(ip, INTERNAL) ? 'An internal address' : ''
+    return {
+      ip, state: block ? 'blocked' : listed ? 'listed' : spared ? 'allowed' : '', text: block?.reason ?? (listed ? 'On the AbuseIPDB list of the worst addresses' : spared?.why ?? ''), until: block?.until ?? 0, events: total,
+      rules: [...counts].map(([id, count]) => ({ id, explain: engine.rules.get(id)?.explain ?? id, count })), decisions, suspect: engine.people.one(who, !!block), score: this.abuse?.score(ip) ?? null, listed, reported: store.reportedAt(ip), careful, range: r && r.until > now ? r.reason : '',
     }
   }
 

@@ -8,7 +8,7 @@ p = subprocess.Popen([sys.argv[1], 'run', '--modules', sys.argv[2]], stdout=subp
 def status(): return json.load(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:9119/v1/status', headers={'Authorization': 'Bearer ' + key})))
 def mem(field='VmRSS'): return next(int(l.split()[1]) // 1024 for l in open(f'/proc/{p.pid}/status') if l.startswith(field))
 def cpu(): v = open(f'/proc/{p.pid}/stat').read().rsplit(')', 1)[1].split(); return (int(v[11]) + int(v[12])) / 100
-bad = ['/.env', '/.git/config', '/wp-login.php', '/xmlrpc.php', '/redfish/v1/', '/actuator/health', '/old-page'] + (['/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php'] if block else [])  # blocked at the first request
+bad = ['/.env', '/.git/config', '/wp-login.php', '/xmlrpc.php', '/redfish/v1/', '/actuator/health', '/old-page'] + (['/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php'] if block else [])  # enough for a limit of 3
 def lines(n, attacks):
     out = []
     for _ in range(n):

@@ -55,7 +55,7 @@ describe('keys and rights', () => {
     for (const r of Object.values(ROUTES) as Route[]) if (r.right !== 'read') expect((await ask(r.path.replace('{id}', '1'), { key: read, method: r.method, body: r.body ? {} : undefined })).status).toBe(403)
     for (const r of Object.values(ROUTES) as Route[]) if (r.right !== 'read') {
       const got = (await ask(r.path.replace('{id}', '1').replace('{ip}', '203.0.113.200'), { key: block, method: r.method, body: r.body ? {} : undefined })).status
-      if (r.right === 'write') expect(got).toBe(403); else expect(got).toBeOneOf([400, 404])
+      if (r.right === 'write') expect(got).toBe(403); else expect(got).toBeOneOf([400, 404, 409])
     }
     const phone = await (await ask('/v1/hello', { key: block })).json() as any
     expect(phone.right).toBe('block'); expect(phone.can).toContain('unblock'); expect(phone.can).not.toContain('allow'); expect(phone.can).not.toContain('update')
@@ -156,5 +156,35 @@ describe('live view', () => {
     await wait(async () => await viewers() === 1); removeKey(keyFile, 'old')
     expect(await Promise.race([open.catch(() => 'ended'), Bun.sleep(4000)])).toBe('ended')
     expect((await ask('/v1/status', { key })).status).toBe(401)
+  })
+})
+
+describe('suspects, names, networks, preview and AbuseIPDB', () => {
+  const line = (ip: string, path: string, status = 404, method = 'GET') => { const [, d, m, y, t] = new Date().toUTCString().split(/[ ,]+/); return { text: `${ip} - - [${d}/${m}/${y}:${t} +0000] "${method} ${path} HTTP/1.1" ${status} 9 "-" "-"` } }
+  const post = (path: string, body: unknown = {}, o = {}) => ask(path, { method: 'POST', body, ...o })
+  test('a suspect is listed, found by its address, and checked', async () => {
+    engine.take(web, [line('192.0.2.140', '/.env'), line('192.0.2.140', '/login', 200, 'POST')], Date.now()); await engine.people.tidy(Date.now(), async () => undefined, () => false)
+    expect(await json('/v1/suspects')).toMatchObject([{ ip: '192.0.2.140', level: 'check', blocked: false }]); expect((await json('/v1/status')).suspects).toBe(1)
+    expect(await json('/v1/lookup/192.0.2.140')).toMatchObject({ state: '', events: 1, suspect: { level: 'check' }, rules: [{ count: 1 }, { count: 1 }] })
+    expect((await post('/v1/suspects/192.0.2.140/checked', undefined, { key: block })).status).toBe(200); expect(await json('/v1/suspects')).toEqual([]); expect((await post('/v1/suspects/192.0.2.141/checked')).status).toBe(404)
+  })
+  test('host names are allowed only if they are names', async () => {
+    for (const host of ['localhost', '203.0.113.9', 'a b.example.com', 'x.example.com/..', '-a.example.com', 'http://example.com']) expect((await post('/v1/names', { host, name: 'x' })).status, host).toBe(400)
+    expect((await post('/v1/names', { host: 'Home.Example.com', name: 'home' })).status).toBe(200); expect((await post('/v1/names', { host: 'home.example.com', name: 'home' })).status).toBe(400)
+    const [n] = await json('/v1/names'); expect(n).toMatchObject({ host: 'home.example.com', ips: [] }); expect((await ask(`/v1/names/${n.id}`, { method: 'DELETE' })).status).toBe(200); expect(await json('/v1/names')).toEqual([])
+  })
+  test('hours and suspects of a limit stay when an older interface changes only the rest', async () => {
+    const limit = async () => (await json('/v1/limits')).find((l: any) => l.id === 'web-attacks'), change = (body: unknown) => ask('/v1/limits/web-attacks', { method: 'PATCH', body })
+    await change({ count: 5, within: 600, hours: 48, suspect: 2 }); await change({ count: 6, within: 600 }); expect(await limit()).toMatchObject({ count: 6, hours: 48, suspect: 2 })
+    expect((await change({ count: 5, within: 600, hours: 0 })).status).toBe(400); await change({ count: 5, within: 600, hours: 24, suspect: 3 }); expect(store.settings('limit').has('web-attacks')).toBe(false)
+  })
+  test('networks and a preview', async () => {
+    store.addRange('198.51.100.0/24', Date.now(), Date.now() + 9999, 'test'); const [r] = await json('/v1/ranges'); expect(r.net).toBe('198.51.100.0/24')
+    expect((await ask(`/v1/ranges/${r.id}`, { method: 'DELETE', key: block })).status).toBe(200); expect(await json('/v1/ranges')).toEqual([])
+    const p = await (await post('/v1/preview', { limits: [{ id: 'web-attacks', count: 1, within: 600 }] }, { key: read })).json() as any; expect(p.added).toBeGreaterThan(0); expect((await json('/v1/limits')).find((l: any) => l.id === 'web-attacks').count).toBe(5)
+    expect((await post('/v1/preview', { limits: [{ id: 'none', count: 1, within: 600 }] })).status).toBe(404)
+  })
+  test('an AbuseIPDB key must look like one, and needs full rights', async () => {
+    expect((await ask('/v1/abuse', { method: 'PATCH', key: block, body: { key: '' } })).status).toBe(403); expect((await ask('/v1/abuse', { method: 'PATCH', body: { key: 'x y' } })).status).toBe(400); expect((await ask('/v1/abuse', { method: 'PATCH', body: { report: 'yes' } })).status).toBe(400)
   })
 })

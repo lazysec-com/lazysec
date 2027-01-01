@@ -1,6 +1,8 @@
 /** Installing, updating and removing, as root. Every version has its own folder, so going back is only changing a link. */
 import { chmodSync, chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { hostname } from 'node:os'
+import { PORT, writeInvite } from '@lazysec/api'
 import { BUILD, VERSION } from './build.ts'
 import { addKey, readKeys } from './keys.ts'
 import { Catalog } from './catalog.ts'
@@ -145,7 +147,10 @@ export async function install(given: Answers): Promise<number> {
   if (!readKeys(join(ETC, 'keys.json')).length) {
     let name = 'laptop'
     if (ask) for (;;) { name = (prompt('A name for the first API key, such as the computer that will use it:', 'laptop') ?? '').trim(); if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(name)) break }
-    console.log(`\nKey "${name}", which may read and change things. Keep it now: it is not shown again.\n\n  ${addKey(join(ETC, 'keys.json'), name, 'write')}\n`)
+    const key = addKey(join(ETC, 'keys.json'), name, 'write'), { name: here = hostname(), port = PORT, tailscale = true } = settings() as { name?: string; port?: number; tailscale?: boolean }, address = tailscale ? tailscaleAddress() : undefined
+    console.log(`\nKey "${name}", which may read and change things. Keep it now: it is not shown again.\n\n  ${key}\n`)
+    if (address) console.log(`For the lazysec interface, paste this instead. It contains the address and the key, so it is just as secret:\n\n  ${writeInvite({ name: here, address, port, key })}\n`)
+    else console.log(`For the lazysec interface there is also a text with the address in it. It needs a Tailscale address, which this server does not have yet. Later: sudo lazysec-worker key add ${name}-2 --write\n`)
   }
   return 0
 }

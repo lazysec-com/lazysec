@@ -13,7 +13,7 @@ See what is happening on your servers in real time, understand it in plain words
 - It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
 - Every request needs a key. Keys have a name and a right: only read, also block and unblock, or change everything.
-- Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines. Once an hour it asks GitHub for a newer version, unless updates are off.
+- Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines, and at AbuseIPDB if you give it a key. Once an hour it asks GitHub for a newer version, unless updates are off.
 
 ### Install
 
@@ -23,7 +23,7 @@ On Ubuntu 22.04 or newer, or Debian 12 or newer:
 sudo /bin/bash -c "$(curl -fsSL https://github.com/lazysec-com/lazysec/releases/latest/download/install-worker.sh)"
 ```
 
-It checks the signature, shows which logs it found and what it will add, and asks before it changes anything. At the end it shows your first API key. For scripts: add ` -- --yes`, and if you want `--blocking off` or `--updates off`.
+It checks the signature, shows which logs it found and what it will add, and asks before it changes anything. At the end it shows your first API key, and if the server is on Tailscale also the text with address and key that the interface asks for. For scripts: add ` -- --yes`, and if you want `--blocking off` or `--updates off`.
 
 `sudo lazysec-worker remove` removes everything again.
 
@@ -80,6 +80,26 @@ A module finds its containers by the name of their image, such as `nginx`. For a
 - Only give this label to containers you trust: a container can write any address into its log, and so get it blocked.
 - Behind a proxy, a container sees the address of the proxy. That is never blocked, but attackers are then only found if the proxy's own log is read, or if Nginx in the container knows the real address (`real_ip_header`).
 
+### What it finds
+
+Each rule counts towards one or more limits, which you can change in the interface. There, **Try** shows who another limit would have blocked in the last 7 days, before you save it.
+
+| Who | Blocked after |
+|---|---|
+| Clear attacks, such as `/.env` | 5 in 10 minutes, or 40 in a day for slow ones |
+| Tries to run code | 3 in 10 minutes |
+| Different pages that do not exist | 15 in 10 minutes; 10 if asked for by the server's IP; 30 for long addresses |
+| Password guesses over SSH | See the Limits tab; 40 in a day for slow ones |
+| Several addresses of one network (`/24`, or IPv6 `/48`) that reach a limit together | All that attacked. For a day, each other address there that attacks is blocked at once |
+
+To count requests by the server's IP, Nginx must write the name that was asked for into its log. Without it everything else works. In `nginx.conf`, in `http`, use this format in your `access_log` lines:
+
+```
+log_format lazysec '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" host="$host"';
+```
+
+**Suspects** attacked a website and then got normal answers from it, for example they sent a form or opened several pages. Nobody is blocked for that alone: check them in the interface.
+
 ### Blocking
 
 Without it, you see what it would block. If you are not sure yet, answer no during the installation, look at `/v1/decisions` for a few days, then put `blocking = true` in `/etc/lazysec/config.toml` and restart it. It needs `nftables` (`sudo apt install nftables`).
@@ -94,7 +114,21 @@ On the server, also when the worker is not running:
 sudo lazysec-worker blocks                        # who is blocked
 sudo lazysec-worker unblock 203.0.113.9           # or --all
 sudo lazysec-worker allow 203.0.113.9 office      # never block
+sudo lazysec-worker allow home.example.com home   # never block the address of this name, looked up every 5 minutes
 ```
+
+### AbuseIPDB
+
+[AbuseIPDB](https://www.abuseipdb.com) is a public service where servers report attackers. It is off until you give the worker your own key, in the interface or on the server:
+
+```
+sudo lazysec-worker abuseipdb key                 # asks for the key; "off" removes it
+```
+
+- A visitor that attacks once is looked up there. From 25% it is blocked at once; who only asks for missing pages, from 75%. At most 200 requests a day, which you can change.
+- Blocked attackers are **reported, which is public**: only the address and fixed words such as ".env files", once a day, never for SSH or shared VPN addresses. You can turn this off, and take a report back.
+- The 10,000 worst addresses are blocked, renewed every day. Left out are your allowed addresses, who logged in over SSH, shared VPNs, Cloudflare and search engines. The server itself can still reach them.
+- Nothing is blocked, and the list is not loaded, while the worker only watches.
 
 ### Settings
 

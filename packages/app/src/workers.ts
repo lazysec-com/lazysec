@@ -1,5 +1,5 @@
 /** Connections to the workers. Keeps the newest events of all servers and comes back after every break. */
-import { API, type Decision, type Event, type Hello } from '@lazysec/api'
+import { API, type Abuse, type Decision, type Event, type Hello, type Lookup, type Preview, type Score, type Suspect } from '@lazysec/api'
 import type { News, Seen, State } from './messages.ts'
 import type { Server } from './vault.ts'
 
@@ -19,13 +19,41 @@ export const cleanDecision = (v: unknown): Decision => {
   return { id: number(d.id), ip: text(d.ip, 50), at: number(d.at), until: number(d.until), rule: text(d.rule, 60), reason: text(d.reason), state: text(d.state, 20) as Decision['state'], why: text(d.why) }
 }
 
+const cleanSuspect = (v: unknown): Suspect => {
+  const s = one(v), level = text(s.level, 10)
+  return { ip: text(s.ip, 50), level: level === 'check' || level === 'wrong' ? level : 'look', first: number(s.first), last: number(s.last), text: text(s.text, 800), rules: texts(s.rules, 20), attacks: number(s.attacks), passed: number(s.passed), blocked: s.blocked === true }
+}
+const list = (v: unknown, most: number) => Array.isArray(v) ? v.slice(0, most) : []
+export const cleanLookup = (v: unknown): Lookup => {
+  const l = one(v), state = text(l.state, 10)
+  return {
+    ip: text(l.ip, 50), state: ['blocked', 'listed', 'allowed'].includes(state) ? state as Lookup['state'] : '', text: text(l.text), until: number(l.until), events: number(l.events),
+    rules: list(l.rules, 50).map(r => ({ id: text(one(r).id, 60), explain: text(one(r).explain), count: number(one(r).count) })), decisions: list(l.decisions, 20).map(cleanDecision),
+    suspect: l.suspect ? cleanSuspect(l.suspect) : null, score: typeof l.score === 'number' ? number(l.score) : null, listed: l.listed === true, reported: number(l.reported), careful: text(l.careful), range: text(l.range),
+  }
+}
+export const cleanScore = (v: unknown): Score => { const s = one(v); return { score: number(s.score), reports: number(s.reports), people: number(s.people), last: text(s.last, 40), use: text(s.use, 120), provider: text(s.provider, 120), domain: text(s.domain, 120), country: text(s.country, 10), tor: s.tor === true } }
+export const cleanAbuse = (v: unknown): Abuse => {
+  const a = one(v)
+  return { key: a.key === true, report: a.report === true, list: a.list === true, daily: number(a.daily), attack: number(a.attack), other: number(a.other), used: number(a.used), problem: text(a.problem), listed: number(a.listed), fetched: number(a.fetched), stopped: number(a.stopped), skipped: list(a.skipped, 1000).map(x => text(x, 50)), reported: list(a.reported, 100).map(r => ({ ip: text(one(r).ip, 50), at: number(one(r).at), text: text(one(r).text) })) }
+}
+export const cleanPreview = (v: unknown): Preview => {
+  const p = one(v)
+  return { since: number(p.since), events: number(p.events), total: number(p.total), stopped: number(p.stopped), added: number(p.added), gone: number(p.gone), list: list(p.list, 500).map(x => { const f = one(x), change = text(f.change, 10); return { ip: text(f.ip, 50), first: number(f.first), times: number(f.times), stopped: number(f.stopped), passed: number(f.passed), reason: text(f.reason), change: change === 'new' || change === 'gone' ? change : 'same' } }) }
+}
+
 const one = (v: unknown) => (v ?? {}) as Record<string, unknown>
 /** What one server has to show: each list with exactly these fields. */
 export const CLEAN: Record<string, (v: unknown) => unknown> = {
-  rules: v => { const r = one(v); return { id: text(r.id, 60), module: text(r.module, 60), explain: text(r.explain), action: text(r.action, 10), original: text(r.original, 10), limit: text(r.limit, 60), today: number(r.today) } },
+  rules: v => { const r = one(v); return { id: text(r.id, 60), module: text(r.module, 60), explain: text(r.explain), action: text(r.action, 10), original: text(r.original, 10), limit: text(r.limit, 60), limits: texts(r.limits), today: number(r.today) } },
   modules: v => { const m = one(v), state = text(m.state, 10); return { name: text(m.name, 60), description: text(m.description), state: ['on', 'off', 'suggested', 'missing'].includes(state) ? state : 'broken', found: text(m.found), own: m.own === true, rules: number(m.rules), today: number(m.today), protects: m.protects === true, fixed: m.fixed === true, text: text(m.text) } },
-  limits: v => { const l = one(v); return { id: text(l.id, 60), module: text(l.module, 60), explain: text(l.explain), count: number(l.count), within: number(l.within) } },
+  limits: v => { const l = one(v); return { id: text(l.id, 60), module: text(l.module, 60), explain: text(l.explain), count: number(l.count), within: number(l.within), hours: number(l.hours), suspect: number(l.suspect) } },
   allowed: v => { const a = one(v); return { id: number(a.id), ip: text(a.ip, 50), name: text(a.name, 80), at: number(a.at), by: text(a.by, 60) } },
+  names: v => { const n = one(v); return { id: number(n.id), host: text(n.host, 253), ips: texts(n.ips, 10), looked: number(n.looked), problem: text(n.problem), name: text(n.name, 80), at: number(n.at), by: text(n.by, 60) } },
+  ranges: v => { const r = one(v); return { id: number(r.id), net: text(r.net, 50), at: number(r.at), until: number(r.until), reason: text(r.reason) } },
+  suspects: v => cleanSuspect(v),
+  decisions: v => cleanDecision(v),
+  blocks: v => cleanDecision(v),
   changes: v => { const c = one(v); return { id: number(c.id), at: number(c.at), by: text(c.by, 60), what: text(c.what) } },
 }
 
@@ -41,11 +69,11 @@ const explain = (e: unknown) => {
 }
 
 /** One request to a worker. Never follows a redirect: the key goes to this address only. */
-export async function ask(s: Pick<Server, 'address' | 'port' | 'key'>, path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
+export async function ask(s: Pick<Server, 'address' | 'port' | 'key'>, path: string, init: { method?: string; body?: unknown; wait?: number } = {}): Promise<unknown> {
   let r: Response, body: string
   try {
     r = await fetch(`http://${s.address}:${s.port}${path}`, {
-      method: init.method ?? 'GET', redirect: 'error', signal: AbortSignal.timeout(10000), body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      method: init.method ?? 'GET', redirect: 'error', signal: AbortSignal.timeout(init.wait ?? 10000), body: init.body === undefined ? undefined : JSON.stringify(init.body),
       headers: { authorization: `Bearer ${s.key}`, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }) },
     })
     body = await small(r)
@@ -68,7 +96,7 @@ class Link {
   private last: number | undefined
   constructor(readonly server: Server, private tell: (n: News) => void) {
     const { id, name, address, port } = server
-    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', docker: '', containers: 0, read: [], since: Date.now() }
+    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', docker: '', containers: 0, read: [], suspects: 0, since: Date.now() }
     void this.run()
   }
   close() { this.stop.abort() }
@@ -80,7 +108,7 @@ class Link {
   }
   async refresh() {
     const s = await ask(this.server, '/v1/status') as Record<string, any>
-    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), lines: number(s?.lines), updates: text(s?.updates?.setting, 10), docker: text(s?.docker?.state, 10), containers: number(s?.docker?.containers), read: (Array.isArray(s?.sources) ? s.sources.slice(0, 1000) : []).filter((x: any) => x?.state === 'reading' && String(x?.name).startsWith('container ')).slice(0, 100).map((x: any) => text(x.name, 120).slice(10)) })
+    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), suspects: number(s?.suspects), lines: number(s?.lines), updates: text(s?.updates?.setting, 10), docker: text(s?.docker?.state, 10), containers: number(s?.docker?.containers), read: (Array.isArray(s?.sources) ? s.sources.slice(0, 1000) : []).filter((x: any) => x?.state === 'reading' && String(x?.name).startsWith('container ')).slice(0, 100).map((x: any) => text(x.name, 120).slice(10)) })
   }
   private event(v: unknown) {
     const e = cleanEvent(v)

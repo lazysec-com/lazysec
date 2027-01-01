@@ -86,6 +86,55 @@ Content-Type: application/json
 DELETE {{server}}/v1/allowed/1
 Authorization: Bearer {{key}}
 
+### Never block the address of a name, looked up every 5 minutes
+POST {{server}}/v1/names
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "host": "home.example.com", "name": "home" }
+
+### Names that are never blocked
+GET {{server}}/v1/names
+Authorization: Bearer {{key}}
+
+### Networks that attacked together
+GET {{server}}/v1/ranges
+Authorization: Bearer {{key}}
+
+### Who attacked and then got normal answers
+GET {{server}}/v1/suspects
+Authorization: Bearer {{key}}
+
+### This one is checked
+POST {{server}}/v1/suspects/203.0.113.9/checked
+Authorization: Bearer {{key}}
+
+### What is known about one address
+GET {{server}}/v1/lookup/203.0.113.9
+Authorization: Bearer {{key}}
+
+### Ask AbuseIPDB about it
+POST {{server}}/v1/lookup/203.0.113.9/score
+Authorization: Bearer {{key}}
+
+### Who another limit would have blocked in the last 7 days
+POST {{server}}/v1/preview
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "limits": [{ "id": "web-attacks", "count": 3, "within": 600 }] }
+
+### AbuseIPDB: settings and reports
+GET {{server}}/v1/abuse
+Authorization: Bearer {{key}}
+
+### Do not report attackers
+PATCH {{server}}/v1/abuse
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "report": false }
+
 ### Look for a newer version and install it. The result is in /v1/status
 POST {{server}}/v1/update
 Authorization: Bearer {{key}}

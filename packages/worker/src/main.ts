@@ -2,14 +2,16 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { PORT, writeInvite, type Right } from '@lazysec/api'
-import { Blocker, undo } from './blocker.ts'
+import { HOST_NAME, PORT, writeInvite, type Right } from '@lazysec/api'
+import { Abuse } from './abuse.ts'
+import { Blocker, crawler, undo } from './blocker.ts'
 import { Catalog } from './catalog.ts'
 import { BUILD, VERSION } from './build.ts'
 import { HELPER, listContainers, serveLogs } from './docker.ts'
 import { Engine } from './engine.ts'
 import { Firewall } from './firewall.ts'
 import { address, network, visitor } from './ip.ts'
+import { Names } from './names.ts'
 import { addKey, Keys, readKeys, removeKey } from './keys.ts'
 import { loadAll, toml } from './modules.ts'
 import type { Setting } from './release.ts'
@@ -29,6 +31,8 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker blocks                       who is blocked now
   lazysec-worker unblock IP|--all             let an address, or everybody, in again
   lazysec-worker allow IP NAME                never block an address or network, and unblock it
+  lazysec-worker allow HOST NAME              the same for a host name whose address changes, such as home.example.com
+  lazysec-worker abuseipdb key|off            use AbuseIPDB with your own key, or stop that
   lazysec-worker update                       look for a newer version now, and install it
   lazysec-worker update --auto on|off|early   by itself: a day after it came out, never, or at once
   lazysec-worker remove                       remove it, with its settings, keys, history and blocks
@@ -88,6 +92,22 @@ function openStore(folder: string, alsoReads = false): Store {
   return new Store(file)
 }
 
+/** A line from the terminal that is not shown while it is typed. */
+async function hidden(question: string): Promise<string> {
+  const tty = process.stdin.isTTY
+  process.stdout.write(tty ? question : '')
+  if (tty) process.stdin.setRawMode(true)
+  let line = ''
+  try {
+    for await (const part of process.stdin) for (const c of part.toString()) {
+      if (c === '\r' || c === '\n') return line
+      if (c === '\u0003') throw new Error('Nothing was changed')
+      line = c === '\u007f' ? line.slice(0, -1) : line + c
+    }
+    return line
+  } finally { if (tty) { process.stdin.setRawMode(false); process.stdout.write('\n') } }
+}
+
 async function main(args: string[]): Promise<number> {
   const { words, flags, given, ...folders } = options(args), [command, second, third] = words, keyFile = join(folders.config, 'keys.json')
   switch (command) {
@@ -99,18 +119,20 @@ async function main(args: string[]): Promise<number> {
       const engine = new Engine(catalog.active(), store, ownAddresses, config.blocking ? 'block' : 'watch')
       const blocker = new Blocker(engine, store, new Firewall(config.port))
       engine.remember(Date.now())
+      const abuse = new Abuse(engine, store, blocker, ownAddresses, crawler), names = new Names(store, async (host, nets) => { engine.reload(); await blocker.unblock(nets, `allowed: ${host}`); await blocker.sync() })
       const api = new Api(engine, store, new Keys(keyFile), config.port, config.name, config.tailscale), sources = new Sources(engine, api.publish)
-      api.sources = sources; api.blocker = blocker; api.catalog = catalog
+      api.sources = sources; api.blocker = blocker; api.catalog = catalog; api.abuse = abuse; api.names = names
       catalog.containers = () => sources.containers
       if (BUILD.signers) api.updates = { setting: config.updates, state: readState, request: REQUEST }
       await blocker.sync()
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
       tidy()
-      const timer = setInterval(tidy, 600000)
+      void names.look(Date.now()); void abuse.tick()
+      const timer = setInterval(tidy, 600000), often = setInterval(() => { void engine.people.tidy(Date.now(), crawler, ip => !!engine.spared(ip)).catch(e => console.error('Suspects:', (e as Error).message)); void names.look(Date.now()) }, 5000)
       console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${engine.modules.map(m => m.name).join(', ') || 'no modules'}. API on ${api.listening().join(' and ')}`)
       if (!readKeys(keyFile).length) console.log('There is no key yet: sudo lazysec-worker key add NAME --write')
       await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
-      clearInterval(timer); sources.close(); blocker.close(); api.close(); store.close()
+      clearInterval(timer); clearInterval(often); sources.close(); engine.people.save(); abuse.close(); blocker.close(); api.close(); store.close()
       return 0
     }
     case 'install': return install({ yes: flags.has('--yes'), blocking: given.get('--blocking'), updates: given.get('--updates') })
@@ -156,12 +178,27 @@ async function main(args: string[]): Promise<number> {
       if (all ? !await firewall.clear() : false) throw new Error(`The firewall could not be changed: ${firewall.text}. Is this run with sudo?`)
       if (!all && !await firewall.remove(visitor(ip!))) console.log('It was not in the firewall')
       const store = openStore(folders.data), ended = undo(store, all ? 'all' : [network(visitor(ip!))!], 'unblocked on the server', Date.now())
+      // Otherwise the list would block the same addresses again in a moment.
+      const abuse = store.settings<object>('abuse'), listed = all ? store.listed().length > 0 && abuse.get('list') as unknown !== false : store.listed().includes(ip!)
+      if (listed && all) { store.set('abuse', 'list', false); console.log('The AbuseIPDB list is turned off. It can be turned on again in the interface.') }
+      else if (listed) { store.set('abuse', 'skip', [...new Set([...(abuse.get('skip') as string[] | undefined ?? []), ip!])]); console.log('It is on the AbuseIPDB list, which will not block it any more.') }
       store.changed('the server', `unblocked ${all ? 'everybody' : ip}`, Date.now()); store.close()
+      if (!ended.length && listed) return 0
       console.log(ended.length ? `Unblocked: ${ended.length > 20 ? `${ended.length} addresses` : ended.join(', ')}` : 'Nobody was blocked')
       return 0
     }
     case 'allow': {
       const net = second ? network(second) : undefined
+      if (second && !net && new RegExp(HOST_NAME).test(second)) {
+        if (!third || third.length > 80 || /\p{C}/u.test(third)) throw new Error('Usage: lazysec-worker allow HOST NAME')
+        const store = openStore(folders.data), host = second.toLowerCase(), now = Date.now()
+        if (!store.allowName(host, third, 'the server', now)) console.log('It was already on the list')
+        else store.changed('the server', `allowed the address of ${host} (${third})`, now)
+        await new Names(store, async (_, nets) => undo(store, nets, `allowed: ${host}`, now)).look(now)
+        const n = store.names().find(n => n.host === host); store.close()
+        console.log(n?.ips.length ? `${host} is now at ${n.ips.join(', ')}. That is never blocked, and it is looked up again every 5 minutes.` : `${n?.problem || 'Its address is not known yet'}. It is tried again every minute.`)
+        return 0
+      }
       if (!net || !third || third.length > 80 || /\p{C}/u.test(third)) throw new Error('Usage: lazysec-worker allow IP NAME')
       const firewall = new Firewall(readConfig(folders.config).port)
       if (net.from === net.to) await firewall.remove(visitor(address(second!)!)).catch(() => {})
@@ -169,6 +206,20 @@ async function main(args: string[]): Promise<number> {
       if (!store.allow(size ? `${address(ip!)}/${size}` : address(ip!)!, third, 'the server', Date.now())) console.log('It was already on the list')
       undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})`, Date.now()); store.close()
       console.log(`${second} is never blocked from now on.`)
+      return 0
+    }
+    case 'abuseipdb': {
+      if (second === 'off') { const store = openStore(folders.data); store.set('abuse', 'key', undefined); store.changed('the server', 'AbuseIPDB: the key was removed', Date.now()); store.close(); console.log('AbuseIPDB is off, and the key is removed from this server.'); return 0 }
+      if (second !== 'key') throw new Error('Usage: lazysec-worker abuseipdb key, or abuseipdb off')
+      console.log('Make a key on https://www.abuseipdb.com/account/api and paste it here.\nAttackers are then looked up, and blocked at once if others know them. Clear attacks are reported to AbuseIPDB,\nwhich is public: only the address and a fixed text. You can turn reports off in the interface.')
+      const key = (await hidden('API key (not shown): ')).trim()
+      if (!/^[A-Za-z0-9]{20,200}$/.test(key)) throw new Error('That does not look like an API key. Nothing was changed')
+      const store = openStore(folders.data), engine = new Engine([], store), blocker = new Blocker(engine, store, new Firewall(0, '/none'), undefined, true), abuse = new Abuse(engine, store, blocker, ownAddresses, crawler), wrong = await abuse.change({ key })
+      abuse.close(); blocker.close()
+      if (!wrong) store.changed('the server', 'AbuseIPDB: a new key', Date.now())
+      store.close()
+      if (wrong) throw new Error(wrong)
+      console.log('The key works and is saved on this server.')
       return 0
     }
     case 'modules': {

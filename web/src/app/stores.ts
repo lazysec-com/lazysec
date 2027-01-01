@@ -1,6 +1,6 @@
 import { computed, effect, inject } from '@angular/core'
 import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals'
-import { get, live, Refused, send, session, type Answer, type Lists, type Rule, type Seen, type Start, type State } from './api.ts'
+import { get, live, Refused, send, session, type Answer, type Each, type Lists, type Range, type Rule, type Seen, type Start, type State, type Suspect } from './api.ts'
 
 const MOST = 500
 export const say = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong'
@@ -56,6 +56,25 @@ export const Blocks = signalStore({ providedIn: 'root' },
     block: (ip: string, hours: number, reason: string, servers: string[]) => send<Answer[]>('/api/block', { ip, hours, reason, servers }),
     unblock: (ip: string, servers: string[]) => send<Answer[]>('/api/unblock', { ip, servers }),
   })))
+
+export const Suspected = signalStore({ providedIn: 'root' },
+  withState({ lists: [] as Each<Suspect>, loading: false, text: '' }),
+  withMethods(s => {
+    const load = async () => { patchState(s, { loading: true }); try { patchState(s, { lists: await get<Each<Suspect>>('/api/suspects'), text: '' }) } catch (e) { patchState(s, { text: say(e) }) } finally { patchState(s, { loading: false }) } }
+    return { load, async checked(server: string, ip: string) { try { await send(`/api/servers/${server}/checked`, { ip }); await load() } catch (e) { patchState(s, { text: say(e) }) } } }
+  }))
+
+export const Ranges = signalStore({ providedIn: 'root' },
+  withState({ lists: [] as Each<Range>, loading: false, text: '' }),
+  withMethods(s => {
+    const load = async () => { patchState(s, { loading: true }); try { patchState(s, { lists: await get<Each<Range>>('/api/ranges'), text: '' }) } catch (e) { patchState(s, { text: say(e) }) } finally { patchState(s, { loading: false }) } }
+    return { load, async end(server: string, id: number) { try { await send(`/api/servers/${server}/endrange`, { id }); await load() } catch (e) { patchState(s, { text: say(e) }) } } }
+  }))
+
+/** Which of the addresses on the screen are blocked or allowed, on each server. */
+export const Standing = signalStore({ providedIn: 'root' },
+  withState({ known: {} as Record<string, Record<string, string>> }),
+  withMethods(s => ({ async ask(ips: string[]) { try { patchState(s, { known: ips.length ? await send<Record<string, Record<string, string>>>('/api/standing', { ips }) : {} }) } catch { /* the next time */ } } })))
 
 export const Session = signalStore({ providedIn: 'root' },
   withState({ start: undefined as Start | undefined, in: false, connected: false, text: '' }),

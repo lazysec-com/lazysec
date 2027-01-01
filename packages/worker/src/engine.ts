@@ -1,22 +1,31 @@
 /** Decides what an event means: which rules match, and when there were too many. */
-import type { Action, Decision, Event, Limit, Rule } from '@lazysec/api'
-import { INTERNAL, LOOPBACK, PROXIES, TAILSCALE, inside, network, overlap, visitor, type Net } from './ip.ts'
+import type { Action, Amount, Decision, Event, Limit, Range, Rule } from '@lazysec/api'
+import { INTERNAL, LOOPBACK, PROXIES, SHARED, TAILSCALE, inside, network, overlap, range, visitor, type Net } from './ip.ts'
 import type { LimitKind, Module, RuleKind } from './modules.ts'
 import { clean, matches, readLine } from './read.ts'
 import type { Store } from './store.ts'
+import { mask, People } from './suspects.ts'
 
 export type Line = { text: string; at?: number }
-const HOUR = 3600000, DAY = 24 * HOUR, MOST_COUNTERS = 20_000, TRUST = 7 * DAY
-const SHARED = [network('104.28.0.0/16')!] // VPN addresses that many people share
+const HOUR = 3600000, DAY = 24 * HOUR, TRUST = 7 * DAY
+export const MOST_COUNTERS = 50_000
 /** How `why` begins when DNS proved that it is one. */
 export const SEARCH_ENGINE = 'a search engine: '
-type Counter = { times: number[]; values: string[] }
+/** Built in: attacks that block an address of a network that attacked together, and for how long that network is watched. */
+const NEIGHBOURS: LimitKind = { id: 'neighbours', module: 'lazysec', count: 1, within: DAY / 1000, hours: 24, suspect: 0, distinct: null, explain: 'attacks from an address whose neighbours (the same /24) attacked with it' }
+/** So many missing pages and the like make it worth asking others about a visitor. */
+const FEW = 5
+/** A visitor that did something, but not enough to be blocked for it alone. */
+export type Doubt = { rule: RuleKind; event: Event; who: string; attack: boolean; reason: string }
+/** ips: who it was, if several visitors are counted together. */
+type Counter = { times: number[]; values: string[]; ips?: string[] }
 
 export class Engine {
   rules = new Map<string, RuleKind>()
   limits = new Map<string, LimitKind>()
   actions = new Map<string, Action>()
-  changedLimits = new Map<string, { count: number; within: number }>()
+  changedLimits = new Map<string, Partial<Amount>>()
+  ranges = new Map<string, Range>()
   allowed: Net[] = []
   counters = new Map<string, Counter>()
   stats = { lines: 0, unknown: 0, recorded: 0 }
@@ -24,24 +33,30 @@ export class Engine {
   /** Called after a visitor was blocked, or would have been. */
   decided: ((d: Decision & { address: string }) => void) | undefined
   private fresh: (Decision & { address: string })[] = []
+  /** Called for visitors that others may know more about. */
+  doubtful: ((d: Doubt) => void) | undefined
+  private doubts: Doubt[] = []
+  readonly people: People
 
   constructor(public modules: Module[], readonly store: Store, private own: () => Net[] = () => [], readonly mode: 'watch' | 'block' = 'watch') {
+    this.people = new People(store)
     this.use(modules)
   }
   /** Which modules are switched on. */
   use(modules: Module[]) {
     this.modules = modules
     this.rules = new Map(modules.flatMap(m => m.rules).map(r => [r.id, r]))
-    this.limits = new Map(modules.flatMap(m => m.limits).map(l => [l.id, l]))
+    this.limits = new Map([...modules.flatMap(m => m.limits), NEIGHBOURS].map(l => [l.id, l]))
     this.reload()
   }
   reload() {
     this.actions = this.store.settings<Action>('rule')
-    this.changedLimits = this.store.settings<{ count: number; within: number }>('limit')
-    this.allowed = this.store.allowed().map(a => network(a.ip)).filter(n => !!n)
+    this.changedLimits = this.store.settings<Partial<Amount>>('limit')
+    this.allowed = [...this.store.allowed().map(a => a.ip), ...this.store.names().flatMap(n => n.ips.map(visitor))].map(ip => network(ip)).filter(n => !!n)
+    this.ranges = new Map(this.store.ranges(Date.now()).map(r => [r.net, r]))
   }
   action(rule: RuleKind) { return this.actions.get(rule.id) ?? rule.action }
-  limit(l: LimitKind) { return this.changedLimits.get(l.id) ?? l }
+  limit(l: LimitKind): Amount { const { count, within, hours, suspect } = { ...l, ...this.changedLimits.get(l.id) }; return { count, within, hours, suspect } }
 
   /** Why this address is never blocked automatically, or ''. */
   spared(ip: string, now = Date.now()): string { return this.protected(ip, now)?.why ?? '' }
@@ -62,7 +77,9 @@ export class Engine {
   /** Handles lines of one source and saves how far it got in the same step, so nothing is counted twice or skipped. */
   take(module: Module, lines: Line[], now: number, source?: string, position?: string): Event[] {
     const out: Event[] = []
-    this.fresh = []
+    this.fresh = []; this.doubts = []
+    // Where there is no host name in the log, its own log file stands for a website.
+    const place = source?.replace(/^\S+ (.*\/)?/, '') ?? ''
     this.store.together(() => {
       for (const line of lines) {
         this.stats.lines++
@@ -70,9 +87,10 @@ export class Engine {
         if (!found) { this.stats.unknown++; continue }
         // A log cannot be from the future; a wrong time must not hide an event.
         const at = Math.min(found.at ?? line.at ?? now, now)
-        const hit = module.rules.filter(r => r.events.has(found.kind.name) && this.action(r) !== 'off' && matches(r.where, r.unless, found.fields))
+        const hit = module.rules.filter(r => r.events.has(found.kind.name) && this.action(r) !== 'off' && matches(r.where, r.unless, found.fields) && !(r.unlessBrowser && this.people.browses(found.ip, at)))
           .filter(r => !r.firstTime.length || this.store.isNew(r.id, JSON.stringify(r.firstTime.map(f => f === 'ip' ? found.ip : found.fields[f] ?? '')).slice(0, 1000), at))
         if (found.kind.trusts) this.store.trust(visitor(found.ip), at)
+        if (found.kind.web) this.people.note(found, hit.filter(r => r.attack !== 'none'), at, clean(found.fields.host || place, 100), () => !!this.spared(found.ip, now))
         const e: Event = {
           at, module: module.name, event: found.kind.name, ip: found.ip, rules: hit.map(r => r.id), text: found.text,
           fields: Object.fromEntries(found.kind.keep.map(k => [k, clean(found.fields[k] ?? '')])),
@@ -80,15 +98,16 @@ export class Engine {
         if (hit.length) {
           e.id = this.store.addEvent(e)
           this.stats.recorded++
-          for (const r of hit) this.count(r, e, now, true)
+          this.judge(hit, e, now, true)
         }
         out.push(e)
       }
       if (source !== undefined && position !== undefined) this.store.setPosition(source, position)
     })
-    for (const d of this.fresh.splice(0)) this.decided?.(d)
+    this.tell()
     return out
   }
+  private tell() { for (const d of this.fresh.splice(0)) this.decided?.(d); if (this.doubtful) for (const d of this.doubts.splice(0)) this.doubtful(d) }
 
   /** Older lines, read once at the start: only to know who logged in before. */
   learn(module: Module, lines: Line[], now: number) {
@@ -103,49 +122,106 @@ export class Engine {
   /** After an unblock, only new attacks count. */
   forget(who: string) { for (const k of this.counters.keys()) if (k.endsWith(` ${who}`)) this.counters.delete(k) }
 
-  /** After a restart, recent events count again. */
+  /** After a restart, recent events count again, but not those from before a block or an unblock. */
   remember(now: number) {
-    const longest = Math.max(60, ...[...this.limits.values()].map(l => this.limit(l).within)) * 1000
+    const longest = Math.max(60, ...[...this.limits.values()].map(l => this.limit(l).within)) * 1000, starts = this.store.starts(now - 30 * DAY)
     let after = 0
     for (;;) {
       const events = this.store.events({ after, since: now - longest, limit: 5000 })
-      for (const e of events) for (const id of e.rules) { const r = this.rules.get(id); if (r) this.count(r, e, now, false) }
+      for (const e of events) if (e.at > (starts.get(visitor(e.ip)) ?? 0)) this.judge(e.rules.map(id => this.rules.get(id)).filter(r => !!r), e, now, false)
       if (events.length < 5000) return
       after = events.at(-1)!.id
     }
   }
 
-  private count(rule: RuleKind, e: Event, now: number, decide: boolean) {
+  /** Counts one event for all its rules, until one of them reaches a limit. */
+  judge(rules: RuleKind[], e: Event, now: number, decide: boolean) {
+    const doubt: Doubt[] = []
+    for (const rule of rules) if (this.count(rule, e, now, decide, doubt)) return
+    if (decide && doubt.length && this.doubtful) this.doubts.push(doubt.find(d => d.attack) ?? doubt[0]!)
+  }
+  /** An event from the history, at the time when it happened. Only for trials: it decides inside the transaction. */
+  again(e: Event) { this.judge(e.rules.map(id => this.rules.get(id)).filter(r => !!r), e, e.at, true); this.doubts = []; this.tell() }
+  /** What others say about a visitor only confirms what it did here. */
+  confirm(d: Doubt, why: string, now = Date.now()) {
+    this.fresh = []
+    this.store.together(() => this.reached(d.rule, 'block', d.event, d.who, now, `${d.reason}, and ${why}`))
+    this.tell()
+  }
+
+  /** True if a limit was reached. */
+  private count(rule: RuleKind, e: Event, now: number, decide: boolean, doubt: Doubt[]): boolean {
     const action = this.action(rule), who = visitor(e.ip)
-    if (action === 'off') return
-    const kind = rule.limit ? this.limits.get(rule.limit)! : undefined
-    if (!kind) {
+    if (action === 'off') return false
+    if (!rule.limits.length) {
       if (decide && action === 'block') this.reached(rule, action, e, who, now, rule.explain)
-      return
+      return action === 'block'
     }
-    const { count, within } = this.limit(kind), key = `${kind.id} ${action} ${who}`
+    const attack = action === 'block' && rule.attack !== 'none', suspect = attack && this.people.open(who)
+    let few = 0
+    for (const id of rule.limits) {
+      const kind = this.limits.get(id)!, l = this.limit(kind), count = suspect && l.suspect ? Math.min(l.count, l.suspect) : l.count
+      const key = `${id} ${action} ${who}`, c = this.add(key, kind, l.within, e)
+      few = Math.max(few, c.times.length)
+      if (c.times.length < count) continue
+      this.counters.delete(key)
+      if (decide) this.reached(rule, action, e, who, now, `${count < l.count ? 'a suspect, ' : ''}${count} ${kind.explain} within ${time(l.within)}, last: ${rule.explain}`, l.hours)
+      return true
+    }
+    if (attack && this.near(rule, e, who, now, decide)) return true
+    if (decide && action === 'block' && (attack || few >= FEW)) doubt.push({ rule, event: e, who, attack, reason: attack ? rule.explain : `${few} times: ${rule.explain}` })
+    return false
+  }
+  private add(key: string, kind: LimitKind, within: number, e: Event, most = Infinity): Counter {
     let c = this.counters.get(key)
     if (!c) {
       if (this.counters.size >= MOST_COUNTERS) this.makeRoom()
-      this.counters.set(key, c = { times: [], values: [] })
+      this.counters.set(key, c = { times: [], values: [], ...(most < Infinity ? { ips: [] } : {}) })
     }
-    const value = kind.distinct ? e.fields[kind.distinct] ?? '' : ''
-    while (c.times.length && c.times[0]! <= e.at - within * 1000) { c.times.shift(); c.values.shift() }
-    if (kind.distinct && c.values.includes(value)) return
-    c.times.push(e.at); c.values.push(value)
-    if (c.times.length < count) return
-    this.counters.delete(key)
-    if (decide) this.reached(rule, action, e, who, now, `${count} ${kind.explain} within ${within % 60 ? `${within} seconds` : `${within / 60} minutes`}, last: ${rule.explain}`)
+    const drop = (i: number) => { c.times.splice(i, 1); c.values.splice(i, 1); c.ips?.splice(i, 1) }
+    while (c.times.length && c.times[0]! <= e.at - within * 1000) drop(0)
+    // Codes and numbers in an address are not different pages.
+    const value = kind.distinct ? kind.distinct === 'path' ? mask(e.fields.path ?? '') : e.fields[kind.distinct] ?? '' : ''
+    if (kind.distinct && c.values.includes(value)) return c
+    if (c.ips && c.ips.filter(ip => ip === e.ip).length >= most) drop(c.ips.indexOf(e.ip)) // one busy visitor must not fill it
+    c.times.push(e.at); c.values.push(value); c.ips?.push(e.ip)
+    return c
   }
 
-  private reached(rule: RuleKind, action: Action, e: Event, who: string, now: number, reason: string) {
+  /** Scanners that change between addresses of one network, each staying below the limits. Only attackers there are blocked: their neighbours can be anybody. */
+  private near(rule: RuleKind, e: Event, who: string, now: number, decide: boolean): boolean {
+    const net = range(e.ip), watch = this.limit(NEIGHBOURS), watched = this.ranges.get(net)
+    if (watched && watched.until > now) {
+      if (this.add(`neighbours block ${who}`, NEIGHBOURS, watch.within, e).times.length < watch.count) return false
+      if (decide) this.reached(rule, 'block', e, who, now, `${rule.explain}, and ${watched.reason}`, watch.hours)
+      return true
+    }
+    if (this.protected(e.ip, now)) return false
+    for (const id of rule.limits) {
+      const kind = this.limits.get(id)!, l = this.limit(kind), key = `${id} block ${net}`, c = this.add(key, kind, l.within, e, l.count), ips = [...new Set(c.ips)], visitors = new Set(ips.map(visitor)).size
+      if (c.times.length < l.count || visitors < 2) continue
+      this.counters.delete(key)
+      if (!decide) continue
+      const reason = `${visitors} addresses of ${net} together: ${l.count} ${kind.explain} within ${time(l.within)}`, until = now + watch.within * 1000
+      this.store.addRange(net, now, until, reason); this.ranges.set(net, { id: 0, net, at: now, until, reason })
+      if (watch.count > 1) return false
+      for (const ip of ips) this.reached(rule, 'block', { ...e, ip }, visitor(ip), now, `${rule.explain}, and ${reason}`, watch.hours)
+      return true
+    }
+    return false
+  }
+
+  private reached(rule: RuleKind, action: Action, e: Event, who: string, now: number, reason: string, hours = 24) {
     const before = this.store.decisionsOf(who, now - 30 * DAY)
     const spared = action === 'block' ? this.spared(e.ip, now) : '', state: Decision['state'] = action !== 'block' ? 'noticed' : spared ? 'spared' : this.mode === 'block' ? 'blocked' : 'would-block'
     if (before.some(d => d.until > now && (d.state === state || (d.state === 'spared' && d.why.startsWith(SEARCH_ENGINE))))) return // still running
     const times = before.filter(d => d.state === state).length
-    const length = state === 'noticed' ? HOUR : inside(e.ip, SHARED) ? HOUR : Math.min(times + 1, 7) * DAY
+    // A day longer each time, up to a week; a longer first block can be chosen.
+    const length = state === 'noticed' || inside(e.ip, SHARED) ? HOUR : Math.max(hours, Math.min(hours + 24 * times, 168)) * HOUR
     const d = { ip: who, at: now, until: now + length, rule: rule.id, reason, state, why: spared }, id = this.store.addDecision(d)
-    if (state === 'blocked' || state === 'would-block') this.fresh.push({ ...d, id, address: e.ip })
+    if (state !== 'blocked' && state !== 'would-block') return
+    this.forget(who) // after this, only new attacks count
+    this.fresh.push({ ...d, id, address: e.ip })
   }
 
   /** Too many visitors at once: forget a tenth, first those seen only once, so a flood of new addresses cannot hide the others. */
@@ -158,13 +234,17 @@ export class Engine {
   }
 
   /** Forget counters in which nothing recent is left. */
-  tidy(now: number) { for (const [k, c] of this.counters) if ((c.times.at(-1) ?? 0) < now - DAY) this.counters.delete(k) }
+  tidy(now: number) {
+    for (const [k, c] of this.counters) { const l = this.limits.get(k.slice(0, k.indexOf(' '))); if ((c.times.at(-1) ?? 0) < now - (l ? this.limit(l).within * 1000 : DAY)) this.counters.delete(k) }
+  }
 
   listRules(now: number): Rule[] {
     const today = this.store.today(now)
-    return [...this.rules.values()].map(r => ({ id: r.id, module: r.module, explain: r.explain, action: this.action(r), original: r.action, limit: r.limit, alert: r.alert, today: today.get(r.id) ?? 0 }))
+    return [...this.rules.values()].map(r => ({ id: r.id, module: r.module, explain: r.explain, action: this.action(r), original: r.action, limit: r.limits[0] ?? null, limits: r.limits, alert: r.alert, today: today.get(r.id) ?? 0 }))
   }
   listLimits(): Limit[] {
-    return [...this.limits.values()].map(l => ({ id: l.id, module: l.module, explain: l.explain, count: this.limit(l).count, within: this.limit(l).within, original: { count: l.count, within: l.within } }))
+    return [...this.limits.values()].map(l => ({ id: l.id, module: l.module, explain: l.explain, ...this.limit(l), original: { count: l.count, within: l.within, hours: l.hours, suspect: l.suspect } }))
   }
 }
+
+const time = (s: number) => s % 60 ? `${s} seconds` : s % 3600 || s < 7200 ? `${s / 60} minutes` : `${s / 3600} hours`

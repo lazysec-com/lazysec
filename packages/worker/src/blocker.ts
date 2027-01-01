@@ -3,7 +3,7 @@ import { promises as dns } from 'node:dns'
 import type { Decision } from '@lazysec/api'
 import { SEARCH_ENGINE, type Engine } from './engine.ts'
 import type { Firewall } from './firewall.ts'
-import { address, network, overlap, type Net } from './ip.ts'
+import { address, network, overlap, range, type Net } from './ip.ts'
 import type { Store } from './store.ts'
 
 const CRAWLERS = /\.(googlebot\.com|google\.com|search\.msn\.com|applebot\.apple\.com|yandex\.(com|net|ru))$/
@@ -32,16 +32,20 @@ export function undo(store: Store, nets: Net[] | 'all', why: string, now: number
 
 export class Blocker {
   private timer: ReturnType<typeof setInterval>
-  constructor(private engine: Engine, private store: Store, readonly firewall: Firewall, private find: (ip: string) => Promise<string | undefined> = crawler) {
-    if (!this.on) undo(store, 'all', 'blocking was turned off', Date.now())
+  constructor(private engine: Engine, private store: Store, readonly firewall: Firewall, private find: (ip: string) => Promise<string | undefined> = crawler, keep = false) {
+    if (!this.on && !keep) undo(store, 'all', 'blocking was turned off', Date.now())
     engine.decided = d => void this.decided(d)
     this.timer = setInterval(() => void this.sync(), 15000)
   }
+  /** Called for a block that stands: the visitor is not a search engine. */
+  confirmed: ((d: Decision & { address: string }) => void) | undefined
+  /** Addresses from a list, which are blocked too. */
+  worst: (() => { stamp: string; ips: string[] }) | undefined
   get on() { return this.engine.mode === 'block' }
   private list = () => { const now = Date.now(); return this.store.blocks(now).map(b => ({ ip: b.ip, seconds: (b.until - now) / 1000 })) }
 
   /** When only watching, a table left from before is taken away. */
-  async sync() { if (this.on) await this.firewall.sync(this.list); else if (this.firewall.state !== 'off' || !this.looked) { this.looked = true; await this.firewall.clear(); this.firewall.state = 'off' } }
+  async sync() { if (this.on) await this.firewall.sync(this.list, this.worst); else if (this.firewall.state !== 'off' || !this.looked) { this.looked = true; await this.firewall.clear(); this.firewall.state = 'off' } }
   private looked = false
 
   /** Blocks at once; a search engine is let in again as soon as DNS proves it, so a slow answer cannot delay a block. */
@@ -56,7 +60,7 @@ export class Blocker {
   private finding = 0
   private async look(d: Decision & { address: string }) {
     const name = await this.find(d.address).catch(() => undefined)
-    if (!name) return
+    if (!name) return this.confirmed?.(d)
     this.store.endDecision(d.id, 'spared', `${SEARCH_ENGINE}${name}`, d.until)
     if (d.state === 'blocked') await this.firewall.remove(d.ip)
   }
@@ -70,6 +74,7 @@ export class Blocker {
   }
   async unblock(nets: Net[], why: string) {
     const ips = undo(this.store, nets, why, Date.now())
+    for (const net of new Set(ips.map(range))) if (this.store.endRange(net, Date.now())) this.engine.ranges.delete(net) // otherwise one more mistake would block it again
     for (const ip of ips) { this.engine.forget(ip); if (this.on) await this.firewall.remove(ip) }
     return ips
   }

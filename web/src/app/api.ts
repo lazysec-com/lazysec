@@ -1,11 +1,13 @@
 /** Everything the page asks from lazysec on this computer. */
-import type { Allowed, Change, Decision, Event, Limit, ModuleInfo, Rule } from '../../../packages/api/src/index.ts'
+import type { Abuse, Allowed, AllowedName, Change, Decision, Event, Limit, Lookup, ModuleInfo, Preview, Range, Rule, Score, Suspect } from '../../../packages/api/src/index.ts'
 import type { News, Seen, State } from '../../../packages/app/src/messages.ts'
-export type { Allowed, Change, Decision, Event, Limit, ModuleInfo, News, Rule, Seen, State }
+export type { Abuse, Allowed, AllowedName, Change, Decision, Event, Limit, ModuleInfo, News, Preview, Range, Rule, Score, Seen, State, Suspect }
 
 export type Start = { new: boolean; here: boolean; session: boolean; locked: boolean; shortest: number; page: string }
 export type Answer = { server: string; ok: boolean; text: string }
-export type Lists = { server: string; text: string; list: Decision[] }[]
+export type Each<T> = { server: string; text: string; list: T[] }[]
+export type Lists = Each<Decision>
+export type Found = { server: string; text: string; found: Lookup | null }
 export class Refused extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
 const KEPT = 'lazysec-session'

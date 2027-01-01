@@ -2,15 +2,22 @@
 import { VERSION } from './build.ts'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Action } from '@lazysec/api'
+import type { Action, Amount } from '@lazysec/api'
 import { pattern } from './pattern.ts'
 
 export const FORMAT = 1
 export type Source = { type: 'file'; paths: string[] } | { type: 'journal'; units: string[]; programs: string[] } | { type: 'docker'; images: string[] }
-export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string; trusts: boolean }
+export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string; trusts: boolean; /** Requests to websites: fields such as path, status, size and host have their usual meaning. */ web: boolean }
 export type Test = { field: string; match: RegExp | Set<string> }
-export type LimitKind = { id: string; module: string; count: number; within: number; distinct: string | null; explain: string }
-export type RuleKind = { id: string; module: string; events: Set<string>; where: Test[]; unless: Test[]; limit: string | null; firstTime: string[]; action: Action; alert: boolean; explain: string }
+export type LimitKind = { id: string; module: string; distinct: string | null; explain: string } & Amount
+export type RuleKind = { id: string; module: string; events: Set<string>; where: Test[]; unless: Test[]; limits: string[]; firstTime: string[]; action: Action; alert: boolean; explain: string
+  /** clear: nobody else does this. likely: real visitors can do it too. none: a reason to look closer, such as a missing page. */
+  attack: 'clear' | 'likely' | 'none'
+  /** What a report to AbuseIPDB may say about it, or ''. */
+  report: string
+  /** Does not count for visitors that also load images, scripts or styles. */
+  unlessBrowser: boolean
+}
 /** How a module finds out if a server has what it is for. `on`: may be switched on by itself at the first start. */
 export type Detect = { services: string[]; files: string[]; on: boolean }
 export type Module = { name: string; description: string; detect: Detect; sources: Source[]; events: EventKind[]; limits: LimitKind[]; rules: RuleKind[] }
@@ -34,8 +41,8 @@ class Reader {
     return v
   }
   flag(key: string) { return this.get(key, 'boolean', false) as boolean }
-  count(key: string, max: number) {
-    const v = this.get(key, 'number') as number
+  count(key: string, max: number, other?: number) {
+    const v = this.get(key, 'number', other) as number
     if (!Number.isInteger(v) || v < 1 || v > max) throw new Error(`${this.where}: "${key}" must be between 1 and ${max}`)
     return v
   }
@@ -94,13 +101,15 @@ export function loadModule(folder: string): Module {
     return { type: 'journal', units: r.list('units', /^[A-Za-z0-9@_.-]+\.service$/), programs: r.list('programs', /^[A-Za-z0-9_.-]+$/) }
   })
   const events = tables(head, 'event', file).map((t): EventKind => {
-    const r = new Reader(t, `${file}, event ${t.name}`, ['name', 'pattern', 'types', 'keep', 'text', 'trusts']), made = pattern(r.text('pattern'), true)
+    const r = new Reader(t, `${file}, event ${t.name}`, ['name', 'pattern', 'types', 'keep', 'text', 'trusts', 'web']), made = pattern(r.text('pattern'), true)
     const fields = [...made.source.matchAll(/\(\?<([a-z_]+)>/g)].map(m => m[1]!), types = (t.types ?? {}) as Record<string, 'url' | 'clf'>
     if (!fields.includes('ip')) throw new Error(`${file}, event ${t.name}: the pattern needs a field called ip`)
     for (const [f, type] of Object.entries(types)) if (!fields.includes(f) || !['url', 'clf'].includes(type)) throw new Error(`${file}, event ${t.name}: type of "${f}" is not valid`)
     const keep = r.list('keep', NAME, []), text = r.text('text')
     for (const f of [...keep, ...[...text.matchAll(/\{([a-z_]+)\}/g)].map(m => m[1]!)]) if (!keep.includes(f) || !fields.includes(f)) throw new Error(`${file}, event ${t.name}: "${f}" must be a field and in keep`)
-    return { name: r.text('name', NAME), pattern: made, types, keep, text, trusts: r.flag('trusts') }
+    const web = r.flag('web')
+    if (web) for (const f of ['method', 'path', 'status']) if (!fields.includes(f)) throw new Error(`${file}, event ${t.name}: web needs a field called ${f}`)
+    return { name: r.text('name', NAME), pattern: made, types, keep, text, trusts: r.flag('trusts'), web }
   })
   if (!sources.length || !events.length) throw new Error(`${file}: a module needs a source and an event`)
   if (new Set(events.map(e => e.name)).size !== events.length) throw new Error(`${file}: two events have the same name`)
@@ -108,17 +117,19 @@ export function loadModule(folder: string): Module {
   const ruleFile = join(folder, 'rules.toml'), body = existsSync(ruleFile) ? toml(ruleFile) : {}
   new Reader(body, ruleFile, ['limit', 'rule'])
   const limits = tables(body, 'limit', ruleFile).map((t): LimitKind => {
-    const r = new Reader(t, `${ruleFile}, limit ${t.id}`, ['id', 'count', 'within', 'distinct', 'explain'])
-    return { id: r.text('id', ID), module: name, count: r.count('count', 10000), within: seconds(r.text('within')), distinct: r.text('distinct', NAME, '') || null, explain: r.text('explain') }
+    const r = new Reader(t, `${ruleFile}, limit ${t.id}`, ['id', 'count', 'within', 'distinct', 'suspect', 'hours', 'explain'])
+    return { id: r.text('id', ID), module: name, count: r.count('count', 10000), within: seconds(r.text('within')), distinct: r.text('distinct', NAME, '') || null, suspect: t.suspect === undefined ? 0 : r.count('suspect', 10000), hours: r.count('hours', 720, 24), explain: r.text('explain') }
   })
   const rules = tables(body, 'rule', ruleFile).map((t): RuleKind => {
-    const r = new Reader(t, `${ruleFile}, rule ${t.id}`, ['id', 'event', 'where', 'unless', 'limit', 'first_time', 'action', 'alert', 'explain'])
+    const r = new Reader(t, `${ruleFile}, rule ${t.id}`, ['id', 'event', 'where', 'unless', 'limit', 'first_time', 'action', 'alert', 'explain', 'attack', 'report', 'unless_browser'])
+    const action = r.text('action', /^(block|watch|off)$/) as Action
     const rule: RuleKind = {
-      id: r.text('id', ID), module: name, events: new Set(r.list('event', NAME)), where: r.tests('where'), unless: r.tests('unless'), limit: r.text('limit', ID, '') || null,
-      firstTime: r.list('first_time', NAME, []), action: r.text('action', /^(block|watch|off)$/) as Action, alert: r.flag('alert'), explain: r.text('explain'),
+      id: r.text('id', ID), module: name, events: new Set(r.list('event', NAME)), where: r.tests('where'), unless: r.tests('unless'), limits: r.list('limit', ID, []),
+      firstTime: r.list('first_time', NAME, []), action, alert: r.flag('alert'), explain: r.text('explain'),
+      attack: r.text('attack', /^(clear|likely|none)$/, action === 'block' ? 'clear' : 'none') as RuleKind['attack'], report: r.text('report', /^[A-Za-z0-9 .@\/-]{3,60}$/, ''), unlessBrowser: r.flag('unless_browser'),
     }
     for (const e of rule.events) if (!events.some(x => x.name === e)) throw new Error(`${ruleFile}, rule ${rule.id}: there is no event "${e}"`)
-    if (rule.limit && !limits.some(l => l.id === rule.limit)) throw new Error(`${ruleFile}, rule ${rule.id}: there is no limit "${rule.limit}"`)
+    for (const id of rule.limits) if (!limits.some(l => l.id === id)) throw new Error(`${ruleFile}, rule ${rule.id}: there is no limit "${id}"`)
     return rule
   })
   return { name, description: top.text('description'), detect, sources, events, limits, rules }

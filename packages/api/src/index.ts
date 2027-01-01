@@ -2,8 +2,9 @@
 import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
+export * from './ip.ts'
 
-export const API = { major: 1, minor: 5 } as const
+export const API = { major: 1, minor: 6 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -35,8 +36,10 @@ export type Decision = {
   state: 'blocked' | 'would-block' | 'spared' | 'noticed' | 'undone'
   why: string
 }
-export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; alert: boolean; today: number }
-export type Limit = { id: string; module: string; explain: string; count: number; within: number; original: { count: number; within: number } }
+export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; /** All of them; `limit` is the first. */ limits: string[]; alert: boolean; today: number }
+/** hours: how long a first block lasts. suspect: the smaller number for suspects, or 0 if there is none. */
+export type Amount = { count: number; within: number; hours: number; suspect: number }
+export type Limit = { id: string; module: string; explain: string; original: Amount } & Amount
 /** suggested: this server seems to have it, but nobody switched it on. missing: nothing found for it. broken: a module of your own with a mistake. */
 export type ModuleInfo = {
   name: string; description: string; state: 'on' | 'off' | 'suggested' | 'missing' | 'broken'; found: string; own: boolean; rules: number; today: number
@@ -47,6 +50,25 @@ export type ModuleInfo = {
   text: string
 }
 export type Allowed = { id: number; ip: string; name: string; at: number; by: string }
+/** A host name whose address is never blocked, also after it changes, such as a home connection. ips: where it leads now. */
+export type AllowedName = { id: number; host: string; ips: string[]; looked: number; problem: string; name: string; at: number; by: string }
+/** A network whose addresses attacked together: each that attacks again is blocked at once. */
+export type Range = { id: number; net: string; at: number; until: number; reason: string }
+/** An attacker that also got normal answers. check: sent data, or an attack was answered. look: saw several different pages. wrong: looks like a normal visitor. */
+export type Suspect = { ip: string; level: 'check' | 'look' | 'wrong'; first: number; last: number; text: string; rules: string[]; attacks: number; passed: number; blocked: boolean }
+/** What the server knows about one address. state: blocked, listed (by the AbuseIPDB list), allowed, or ''. */
+export type Lookup = {
+  ip: string; state: 'blocked' | 'listed' | 'allowed' | ''; text: string; until: number; events: number; rules: { id: string; explain: string; count: number }[]
+  decisions: Decision[]; suspect: Suspect | null; score: number | null; listed: boolean; reported: number; careful: string; range: string
+}
+export type Score = { score: number; reports: number; people: number; last: string; use: string; provider: string; domain: string; country: string; tor: boolean }
+export type Abuse = {
+  /** Whether there is a key. The key itself is never sent back. */
+  key: boolean; report: boolean; list: boolean; daily: number; attack: number; other: number
+  used: number; problem: string; listed: number; fetched: number; stopped: number; skipped: string[]; reported: { ip: string; at: number; text: string }[]
+}
+/** Who would have been blocked. change: what the other limits make of it, compared with the ones of now. */
+export type Preview = { since: number; events: number; total: number; stopped: number; added: number; gone: number; list: { ip: string; first: number; times: number; stopped: number; passed: number; reason: string; change: 'same' | 'new' | 'gone' }[] }
 export type Change = { id: number; at: number; by: string; what: string }
 
 const text: Schema = { type: 'string' }, number: Schema = { type: 'integer' }
@@ -60,7 +82,16 @@ export type Parameter = { name: string; in: 'path' | 'query'; schema: Schema; de
 export type Route = { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; right: Right; summary: string; parameters?: Parameter[]; body?: Schema; answer?: Schema; stream?: true }
 
 const ID: Parameter = { name: 'id', in: 'path', schema: { type: 'string', pattern: '^[a-z0-9-]{1,60}$' }, description: 'Its id' }
+const ADDRESS: Parameter = { name: 'ip', in: 'path', schema: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' }, description: 'The address' }
+const AMOUNT = {
+  count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400, description: 'Seconds' },
+  hours: { type: 'integer', minimum: 1, maximum: 720, description: 'How long a first block lasts. Stays as it is if not given' }, suspect: { type: 'integer', minimum: 1, maximum: 10000, description: 'The smaller number for suspects, if the limit has one' },
+} as const satisfies Record<string, Schema>
 const SINCE: Parameter = { name: 'after', in: 'query', schema: { type: 'integer' }, description: 'Only events with a higher number' }
+
+const NUMBER: Parameter = { ...ID, schema: { type: 'string', pattern: '^[0-9]{1,15}$' } }
+export const HOST_NAME = '^(?=.{4,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$'
+const SUSPECT = object({ ip: text, level: text, first: number, last: number, text, rules: list(text), attacks: number, passed: number, blocked: { type: 'boolean' } })
 
 /** Every action there is. Nothing here may run a command, or take a file or an address to fetch from the sender. */
 export const ROUTES = {
@@ -97,7 +128,7 @@ export const ROUTES = {
     body: { type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$', description: 'For example 203.0.113.5 or 203.0.113.0/24' }, name: { type: 'string', maxLength: 80 } } },
   },
   disallow: { method: 'DELETE', path: '/v1/allowed/{id}', right: 'write', summary: 'Remove an allowed address', parameters: [{ ...ID, schema: { type: 'string', pattern: '^[0-9]{1,15}$' } }] },
-  rules: { method: 'GET', path: '/v1/rules', right: 'read', summary: 'All rules, with how often each matched in 24 hours', answer: list(object({ id: text, module: text, explain: text, action: text, original: text, limit: text, alert: { type: 'boolean' }, today: number })) },
+  rules: { method: 'GET', path: '/v1/rules', right: 'read', summary: 'All rules, with how often each matched in 24 hours', answer: list(object({ id: text, module: text, explain: text, action: text, original: text, limit: text, limits: list(text), alert: { type: 'boolean' }, today: number })) },
   rule: {
     method: 'PATCH', path: '/v1/rules/{id}', right: 'write', summary: 'Change what a rule does', parameters: [ID],
     body: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } },
@@ -107,11 +138,37 @@ export const ROUTES = {
     method: 'PATCH', path: '/v1/modules/{id}', right: 'write', summary: 'Switch a module on or off. New ones can only be added on the server itself', parameters: [ID],
     body: { type: 'object', required: ['on'], properties: { on: { type: 'boolean' } } },
   },
-  limits: { method: 'GET', path: '/v1/limits', right: 'read', summary: 'How many events in how many seconds are too many', answer: list(object({ id: text, module: text, explain: text, count: number, within: number })) },
+  limits: { method: 'GET', path: '/v1/limits', right: 'read', summary: 'How many events in how many seconds are too many', answer: list(object({ id: text, module: text, explain: text, count: number, within: number, hours: number, suspect: number })) },
   limit: {
     method: 'PATCH', path: '/v1/limits/{id}', right: 'write', summary: 'Change a limit', parameters: [ID],
-    body: { type: 'object', required: ['count', 'within'], properties: { count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400, description: 'Seconds' } } },
+    body: { type: 'object', required: ['count', 'within'], properties: AMOUNT },
   },
+  preview: {
+    method: 'POST', path: '/v1/preview', right: 'read', summary: 'Who would have been blocked in the last 7 days, without AbuseIPDB. With other limits: what they would change. Nothing is changed',
+    body: { type: 'object', properties: { limits: { type: 'array', items: { type: 'object', required: ['id', 'count', 'within'], properties: { id: ID.schema, ...AMOUNT } } } } },
+    answer: object({ since: number, events: number, total: number, stopped: number, added: number, gone: number, list: list(object({ ip: text, first: number, times: number, stopped: number, passed: number, reason: text, change: text })) }),
+  },
+  names: { method: 'GET', path: '/v1/names', right: 'read', summary: 'Host names whose address is never blocked', answer: list(object({ id: number, host: text, ips: list(text), looked: number, problem: text, name: text, at: number, by: text })) },
+  allowName: {
+    method: 'POST', path: '/v1/names', right: 'write', summary: 'Never block the address of a host name. It is looked up every 5 minutes, so it may change',
+    body: { type: 'object', required: ['host', 'name'], properties: { host: { type: 'string', pattern: HOST_NAME, description: 'For example home.example.com' }, name: { type: 'string', maxLength: 80 } } },
+  },
+  disallowName: { method: 'DELETE', path: '/v1/names/{id}', right: 'write', summary: 'Remove an allowed host name', parameters: [NUMBER] },
+  ranges: { method: 'GET', path: '/v1/ranges', right: 'read', summary: 'Networks whose addresses attacked together. Each that attacks again is blocked at once', answer: list(object({ id: number, net: text, at: number, until: number, reason: text })) },
+  endRange: { method: 'DELETE', path: '/v1/ranges/{id}', right: 'block', summary: 'Stop watching a network', parameters: [NUMBER] },
+  suspects: { method: 'GET', path: '/v1/suspects', right: 'read', summary: 'Attackers that also got normal answers, most serious first', answer: list(SUSPECT) },
+  checked: { method: 'POST', path: '/v1/suspects/{ip}/checked', right: 'block', summary: 'This suspect was looked at. It comes back only if it does something new', parameters: [ADDRESS] },
+  lookup: { method: 'GET', path: '/v1/lookup/{ip}', right: 'read', summary: 'What this server knows about an address. Asks nobody else', parameters: [ADDRESS], answer: { type: 'object', properties: {}, additionalProperties: true } },
+  score: { method: 'POST', path: '/v1/lookup/{ip}/score', right: 'block', summary: 'Ask AbuseIPDB about an address now. Counts towards the daily number', parameters: [ADDRESS], answer: object({ score: number, reports: number, people: number, last: text, use: text, provider: text, domain: text, country: text, tor: { type: 'boolean' } }) },
+  abuse: { method: 'GET', path: '/v1/abuse', right: 'read', summary: 'AbuseIPDB: settings, and what was asked and reported. Never the key', answer: { type: 'object', properties: {}, additionalProperties: true } },
+  setAbuse: {
+    method: 'PATCH', path: '/v1/abuse', right: 'write', summary: 'Change what is given. An empty key turns it off',
+    body: { type: 'object', properties: {
+      key: { type: 'string', pattern: '^([A-Za-z0-9]{20,200})?$' }, report: { type: 'boolean' }, list: { type: 'boolean' }, daily: { type: 'integer', minimum: 1, maximum: 100000, description: 'Questions and reports a day' },
+      attack: { type: 'integer', minimum: 1, maximum: 100, description: 'The score that blocks after one attack' }, other: { type: 'integer', minimum: 1, maximum: 100, description: 'The score that blocks after 5 missing pages' },
+    } },
+  },
+  retract: { method: 'DELETE', path: '/v1/reports/{ip}', right: 'write', summary: 'Delete your reports about an address at AbuseIPDB', parameters: [ADDRESS] },
   update: { method: 'POST', path: '/v1/update', right: 'write', summary: 'Look for a newer signed version now, and install it. See "updates" in /v1/status for the result' },
   changes: { method: 'GET', path: '/v1/changes', right: 'read', summary: 'What was changed, and with which key', answer: list(object({ id: number, at: number, by: text, what: text })) },
   openapi: { method: 'GET', path: '/v1/openapi.json', right: 'read', summary: 'This description', answer: { type: 'object', properties: {}, additionalProperties: true } },

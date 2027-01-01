@@ -1,14 +1,14 @@
 #!/bin/bash
 # Builds the worker and its packages: bash build-worker.sh [linux-x64 linux-arm64]. The options matter: without them, files in the
 # current folder (.env, bunfig.toml) and the variable BUN_BE_BUN could make the program run other code.
-# Only for tests: LAZYSEC_OUT, LAZYSEC_VERSION, LAZYSEC_SIGNERS, LAZYSEC_URL and LAZYSEC_MODULES_URL.
+# Only for tests: LAZYSEC_OUT, LAZYSEC_VERSION, LAZYSEC_SIGNERS, LAZYSEC_URL, LAZYSEC_MODULES_URL and LAZYSEC_ABUSE_URL.
 set -euo pipefail
 cd "$(dirname "$0")"; out=${LAZYSEC_OUT:-dist}; modules=${LAZYSEC_MODULES:-../lazysec-modules}; mkdir -p "$out"
 [ $# -gt 0 ] || set -- linux-x64 linux-arm64
 if [ "$1" = --script ]; then out=$2; mkdir -p "$out"; set --; fi  # only the install script, for release.sh
 signers=${LAZYSEC_SIGNERS:-install/release-signers}; url=${LAZYSEC_URL:-https://github.com/lazysec-com/lazysec/releases/latest/download}; modules_url=${LAZYSEC_MODULES_URL:-https://github.com/lazysec-com/lazysec-modules/releases/latest/download}
-export signers url modules_url
-build=$(bun -e 'const f = Bun.file(process.env.signers), pkg = await Bun.file("packages/worker/package.json").json(); console.log(JSON.stringify({ version: process.env.LAZYSEC_VERSION || pkg.version, signers: await f.exists() ? await f.text() : "", url: process.env.url, modules: process.env.modules_url }))')
+abuse_url=${LAZYSEC_ABUSE_URL:-https://api.abuseipdb.com/api/v2}; export signers url modules_url abuse_url
+build=$(bun -e 'const f = Bun.file(process.env.signers), pkg = await Bun.file("packages/worker/package.json").json(); console.log(JSON.stringify({ version: process.env.LAZYSEC_VERSION || pkg.version, signers: await f.exists() ? await f.text() : "", url: process.env.url, modules: process.env.modules_url, abuse: process.env.abuse_url }))')
 for target in "$@"; do
   name="lazysec-worker-$target"; folder="$out/$target/lazysec-worker"; rm -rf "${out:?}/$target"; mkdir -p "$folder/modules"
   bun build --compile --minify --trim --no-compile-autoload-dotenv --no-compile-autoload-bunfig --define "LAZYSEC_BUILD=$build" \

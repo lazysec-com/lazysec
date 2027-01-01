@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Event } from '@lazysec/api'
-import { Engine } from '../src/engine.ts'
+import { Engine, MOST_COUNTERS } from '../src/engine.ts'
 import { INTERNAL, PROXIES, address, inside, network, visitor } from '../src/ip.ts'
 import { addKey, Keys, readKeys, removeKey } from '../src/keys.ts'
 import { loadAll, seconds, type Module } from '../src/modules.ts'
@@ -91,7 +91,7 @@ describe('limits', () => {
   test('different attacks of one visitor count together', () => {
     const { e, store } = engine()
     for (const p of bad.slice(0, 4)) e.take(web, [{ text: nginx('198.51.100.1', p) }], NOW)
-    e.take(web, [{ text: nginx('198.51.100.2', bad[4]!) }], NOW)
+    e.take(web, [{ text: nginx('203.0.113.2', bad[4]!) }], NOW)
     expect(store.decisions()).toEqual([])
     e.take(web, [{ text: nginx('198.51.100.1', bad[4]!) }], NOW)
     expect(store.decisions()).toMatchObject([{ ip: '198.51.100.1', state: 'would-block', until: NOW + 86400000 }])
@@ -118,7 +118,7 @@ describe('limits', () => {
     for (let i = 0; i < 100; i++) e.take(web, [{ text: nginx('198.51.100.1', `/a${i}.js`) }], NOW)
     expect(store.decisions()).toEqual([])
     for (let i = 0; i < 20; i++) e.take(web, [{ text: nginx('198.51.100.1', `/p${i}`) }], NOW)
-    expect(store.decisions()).toMatchObject([{ state: 'noticed', rule: 'web-missing' }])
+    expect(store.decisions()).toMatchObject([{ state: 'would-block', rule: 'web-missing' }])
   })
   test('one IPv6 connection is one visitor', () => {
     const { e, store } = engine()
@@ -165,8 +165,8 @@ describe('limits', () => {
   test('a flood of new addresses does not hide an attacker', () => {
     const { e, store } = engine()
     for (const p of bad.slice(0, 4)) e.take(web, [{ text: nginx('198.51.100.1', p) }], NOW)
-    e.take(web, Array.from({ length: 50000 }, (_, i) => ({ text: nginx(`20.${i >> 16}.${(i >> 8) & 255}.${i & 255}`, '/.env', 403) })), NOW)
-    expect(e.counters.size).toBeLessThanOrEqual(20000)
+    e.take(web, Array.from({ length: 50000 }, (_, i) => ({ text: nginx(`20.${i >> 8}.${i & 255}.7`, '/.env', 403) })), NOW)
+    expect(e.counters.size).toBeLessThanOrEqual(MOST_COUNTERS)
     e.take(web, [{ text: nginx('198.51.100.1', bad[4]!) }], NOW)
     expect(store.decisions().map(d => d.ip)).toEqual(['198.51.100.1'])
   })
@@ -202,7 +202,7 @@ describe('modules', () => {
     refuse('nginx/module.toml', '/var/log/nginx/*access*.log"', '/var/log/../../etc/shadow"', '..')
     refuse('nginx/module.toml', 'format = 1', 'format = 2', 'another worker')
     refuse('nginx/module.toml', 'name = "request"', 'name = "request"\nrun = "id"', 'unknown setting "run"')
-    refuse('nginx/rules.toml', 'limit = "web-attacks"', 'limit = "nothing"', 'no limit')
+    refuse('nginx/rules.toml', 'limit = "web-scanning"', 'limit = "nothing"', 'no limit')
     refuse('nginx/rules.toml', 'action = "block"', 'action = "run"', 'action')
     refuse('ssh/rules.toml', 'ssh-guessing"\ncount', 'web-attacks"\ncount', 'no limit')
     refuse('ssh/rules.toml', /ssh-guessing/g, 'web-attacks', 'used twice')

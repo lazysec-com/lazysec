@@ -1,20 +1,21 @@
 import { DatePipe } from '@angular/common'
-import { Component, computed, effect, ElementRef, inject, input, signal, viewChild } from '@angular/core'
+import { Component, computed, DestroyRef, effect, ElementRef, inject, input, signal, viewChild } from '@angular/core'
 import { Router, RouterLink } from '@angular/router'
 import { HlmBadge } from '@spartan-ng/helm/badge'
 import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmCard } from '@spartan-ng/helm/card'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
-import { get, send, type Allowed, type Change, type Decision, type Limit, type ModuleInfo, type Rule, type State } from './api.ts'
+import { get, send, type Allowed, type AllowedName, type Change, type Decision, type Limit, type ModuleInfo, type Rule, type State } from './api.ts'
 import { Block } from './block.ts'
-import { Blocks, Events, Meanings, say, Servers } from './stores.ts'
+import { AbuseTab, PreviewList } from './more.ts'
+import { Blocks, Events, Meanings, Ranges, say, Servers, Standing } from './stores.ts'
 
 const LEVEL: Record<string, string> = { read: 'Read', block: 'Block', write: 'Full' }
 const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmInput, RouterLink, Block],
+  imports: [DatePipe, HlmBadge, HlmButton, HlmInput, RouterLink, Block],
   template: `
     <header class="mb-4 flex flex-wrap items-center gap-2">
       <h1 class="mr-auto text-lg font-semibold">Live</h1>
@@ -22,6 +23,7 @@ const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
       @if (servers.list().length > 1) {
         <select aria-label="Server" (change)="only.set(val($event))"><option value="">All servers</option>@for (s of servers.sorted(); track s.id) { <option [value]="s.id">{{ s.name }}</option> }</select>
       }
+      <button hlmBtn variant="outline" [attr.aria-pressed]="grouped()" (click)="grouped.set(!grouped())">{{ grouped() ? 'One by one' : 'By address' }}</button>
       <button hlmBtn variant="outline" (click)="events.hold(!events.held())">{{ events.held() ? 'Continue' : 'Pause' }}@if (events.waiting()) { ({{ events.waiting() }} new) }</button>
     </header>
     @if (!servers.list().length) {
@@ -29,59 +31,95 @@ const value = (e: globalThis.Event) => (e.target as HTMLInputElement).value
     } @else if (!list().length) {
       <p class="rounded-xl border border-dashed p-8 text-center text-muted-foreground">{{ find() || only() ? 'Nothing matches.' : 'No attacks yet. They appear here the moment they happen.' }}</p>
     }
+    @if (grouped()) { <ol class="divide-y rounded-xl border bg-card empty:hidden">
+      @for (g of groups(); track g.ip) {
+        <li class="flex items-center gap-3 px-3 py-2.5 text-sm"><span class="w-10 shrink-0 text-right font-medium">{{ g.count }}×</span>
+          <div class="min-w-0 flex-1"><p class="flex flex-wrap items-center gap-2"><a class="font-mono break-all hover:underline" [routerLink]="['/address', g.ip]">{{ g.ip }}</a>@if (g.standing) { <span hlmBadge [variant]="g.standing === 'blocked' ? 'destructive' : 'secondary'">{{ g.standing }}</span> }</p>
+            <p class="mt-0.5 break-words">{{ g.means.join('. ') }}</p><p class="mt-0.5 text-xs text-muted-foreground">{{ g.servers.join(', ') }} · last {{ g.at | date: 'MMM d, HH:mm:ss' }}</p></div>
+          @if (g.ip && !g.standing) { <button hlmBtn variant="destructive" size="sm" (click)="block().ask(g.ip)">Block</button> }</li>
+      }</ol> } @else {
     <ol class="divide-y rounded-xl border bg-card empty:hidden">
       @for (e of list(); track e.server + e.id) {
         <li class="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm sm:grid-cols-[9.5rem_11rem_1fr_auto]">
           <span class="text-xs text-muted-foreground sm:text-sm"><time>{{ e.at | date: 'MMM d, HH:mm:ss' }}</time><span class="sm:block"><span class="sm:hidden"> · </span>{{ servers.names().get(e.server) }}</span></span>
-          <button class="row-start-2 truncate text-left font-mono hover:underline sm:row-start-auto" title="Only this address" (click)="find.set(e.ip)">{{ e.ip }}</button>
+          <span class="row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 sm:row-start-auto"><a class="truncate font-mono hover:underline" title="What is known about it" [routerLink]="['/address', e.ip]">{{ e.ip }}</a>@if (e.standing) { <span hlmBadge [variant]="e.standing === 'blocked' ? 'destructive' : 'secondary'">{{ e.standing }}</span> }</span>
           <div class="col-span-2 row-start-3 min-w-0 sm:col-span-1 sm:row-start-auto">
             <p class="break-words font-medium" [title]="e.rules.join(', ')">{{ e.means[0] ?? 'Noticed' }}</p>
             <p class="mt-0.5 font-mono text-xs break-all text-muted-foreground">{{ e.text }}</p>
             @if (e.means.length > 1) { <p class="mt-0.5 text-xs text-muted-foreground">Also: {{ e.means.slice(1).join('. ') }}</p> }
           </div>
-          @if (e.ip) { <button hlmBtn variant="destructive" size="sm" class="col-start-2 row-span-2 row-start-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto" (click)="block().ask(e.ip)">Block</button> }
+          @if (e.ip && !e.standing) { <button hlmBtn variant="destructive" size="sm" class="col-start-2 row-span-2 row-start-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto" (click)="block().ask(e.ip)">Block</button> }
         </li>
       }
-    </ol>
-    <app-block />`,
+    </ol> }
+    <app-block (done)="ask()" />`,
 })
 export class Live {
   protected events = inject(Events); protected servers = inject(Servers); private meanings = inject(Meanings); protected block = viewChild.required(Block)
-  protected find = signal(''); protected only = signal(''); protected val = value
-  protected list = computed(() => { const f = this.find().trim().toLowerCase(), o = this.only(); return this.events.shown().filter(e => !o || e.server === o).map(e => ({ ...e, means: this.meanings.of(e) })).filter(e => !f || `${e.ip} ${e.text} ${e.rules.join(' ')} ${e.means.join(' ')}`.toLowerCase().includes(f)).slice(0, 200) })
+  protected find = signal(''); protected only = signal(''); protected grouped = signal(false); protected val = value; private standing = inject(Standing)
+  private asked = ''; private soon: ReturnType<typeof setTimeout> | undefined
+  constructor() {
+    const again = setInterval(() => void this.ask(), 15000); inject(DestroyRef).onDestroy(() => { clearInterval(again); clearTimeout(this.soon) })
+    effect(() => { const ips = this.ips(); if (ips !== this.asked) this.soon ??= setTimeout(() => { this.soon = undefined; void this.ask() }, this.asked ? 2000 : 0) })
+  }
+  private ips = computed(() => [...new Set(this.events.shown().slice(0, 200).map(e => e.ip).filter(Boolean))].sort().join())
+  /** Soon after something new, but not for every event of an attack. */
+  protected ask() { this.asked = this.ips(); return this.standing.ask(this.asked.split(',').filter(Boolean)) }
+  protected groups = computed(() => {
+    const all = new Map<string, { ip: string; count: number; at: number; standing: string; means: string[]; servers: string[] }>()
+    for (const e of this.all()) {
+      const g = all.get(e.ip) ?? { ip: e.ip, count: 0, at: e.at, standing: '', means: [], servers: [] }, name = this.servers.names().get(e.server) ?? ''
+      g.count++; g.at = Math.max(g.at, e.at); if (e.standing === 'blocked' || !g.standing) g.standing = e.standing
+      for (const m of e.means) if (!g.means.includes(m) && g.means.length < 6) g.means.push(m)
+      if (!g.servers.includes(name)) g.servers.push(name)
+      all.set(e.ip, g)
+    }
+    return [...all.values()].sort((a, b) => b.count - a.count || b.at - a.at)
+  })
+  protected list = computed(() => this.all().slice(0, 200))
+  private all = computed(() => { const f = this.find().trim().toLowerCase(), o = this.only(); return this.events.shown().filter(e => !o || e.server === o).map(e => ({ ...e, means: this.meanings.of(e), standing: this.standing.known()[e.server]?.[e.ip] ?? '' })).filter(e => !f || `${e.ip} ${e.text} ${e.rules.join(' ')} ${e.means.join(' ')}`.toLowerCase().includes(f)) })
 }
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge],
+  imports: [DatePipe, HlmButton, HlmBadge, RouterLink],
   template: `
     <header class="mb-4 flex flex-wrap items-center gap-2">
       <h1 class="mr-auto text-lg font-semibold">Blocked</h1>
       <div class="flex gap-1" role="group" aria-label="What to show">
-        <button hlmBtn [variant]="blocks.what() === 'blocks' ? 'secondary' : 'ghost'" [attr.aria-pressed]="blocks.what() === 'blocks'" (click)="blocks.load('blocks')">Now</button>
-        <button hlmBtn [variant]="blocks.what() === 'decisions' ? 'secondary' : 'ghost'" [attr.aria-pressed]="blocks.what() === 'decisions'" (click)="blocks.load('decisions')">All decisions</button>
+        <button hlmBtn [variant]="!nets() && blocks.what() === 'blocks' ? 'secondary' : 'ghost'" [attr.aria-pressed]="!nets() && blocks.what() === 'blocks'" (click)="nets.set(false); blocks.load('blocks')">Now</button>
+        <button hlmBtn [variant]="!nets() && blocks.what() === 'decisions' ? 'secondary' : 'ghost'" [attr.aria-pressed]="!nets() && blocks.what() === 'decisions'" (click)="nets.set(false); blocks.load('decisions')">All decisions</button>
+        <button hlmBtn [variant]="nets() ? 'secondary' : 'ghost'" [attr.aria-pressed]="nets()" (click)="nets.set(true); ranges.load()">Networks</button>
       </div>
-      <button hlmBtn variant="outline" [disabled]="blocks.loading()" (click)="blocks.load()">Refresh</button>
+      <button hlmBtn variant="outline" [disabled]="blocks.loading() || ranges.loading()" (click)="nets() ? ranges.load() : blocks.load()">Refresh</button>
     </header>
     @for (t of problems(); track t) { <p role="alert" class="mb-3 text-sm text-destructive">{{ t }}</p> }
+    @if (nets()) {
+      <p class="mb-3 text-sm text-muted-foreground">Several addresses of these networks attacked together. For a day, each address there that attacks again is blocked at once. The others stay free.</p>
+      @if (!watched().length) { <p class="rounded-xl border border-dashed p-8 text-center text-muted-foreground">{{ ranges.loading() ? 'Loading…' : 'No network is watched now.' }}</p> }
+      <ol class="divide-y rounded-xl border bg-card empty:hidden">@for (r of watched(); track r.server + r.id) { <li class="flex items-center gap-3 px-3 py-2.5 text-sm"><div class="min-w-0 flex-1"><p class="font-mono break-all">{{ r.net }}</p><p class="mt-0.5 break-words">{{ r.reason }}</p><p class="mt-0.5 text-xs text-muted-foreground">{{ servers.names().get(r.server) }} · until {{ r.until | date: 'MMM d, HH:mm' }}</p></div>
+        @if (servers.can(r.server, 'endRange')) { <button hlmBtn variant="outline" size="sm" (click)="ranges.end(r.server, r.id)">Stop watching</button> }</li> }</ol>
+    } @else {
     @if (!list().length) { <p class="rounded-xl border border-dashed p-8 text-center text-muted-foreground">{{ blocks.loading() ? 'Loading…' : blocks.what() === 'blocks' ? 'Nobody is blocked now. Servers that only watch show what they would do under “All decisions”.' : 'Nothing was decided yet.' }}</p> }
     <ol class="divide-y rounded-xl border bg-card empty:hidden">
       @for (d of list(); track d.server + d.id) {
         <li class="flex items-center gap-3 px-3 py-2.5 text-sm">
           <div class="min-w-0 flex-1">
-            <p class="flex flex-wrap items-center gap-2"><span class="font-mono break-all">{{ d.ip }}</span><span hlmBadge [variant]="d.state === 'blocked' ? 'destructive' : 'secondary'">{{ STATE[d.state] ?? d.state }}</span></p>
+            <p class="flex flex-wrap items-center gap-2"><a class="font-mono break-all hover:underline" [routerLink]="['/address', d.ip]">{{ d.ip }}</a><span hlmBadge [variant]="d.state === 'blocked' ? 'destructive' : 'secondary'">{{ STATE[d.state] ?? d.state }}</span></p>
             <p class="mt-0.5 break-words">{{ d.reason }}@if (d.why) { <span class="text-muted-foreground"> ({{ d.why }})</span> }</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ servers.names().get(d.server) }} · {{ d.at | date: 'MMM d, HH:mm' }}@if (active(d)) { · until {{ d.until | date: 'MMM d, HH:mm' }} }</p>
           </div>
           @if (active(d) && servers.can(d.server, 'unblock')) { <button hlmBtn variant="outline" size="sm" [disabled]="busy() === d.server + d.id" (click)="undo(d)">Unblock</button> }
         </li>
       }
-    </ol>`,
+    </ol> }`,
 })
 export class Blocked {
+  protected nets = signal(false); protected ranges = inject(Ranges)
+  protected watched = computed(() => this.ranges.lists().flatMap(l => l.list.map(r => ({ ...r, server: l.server }))).sort((a, b) => b.at - a.at))
   protected blocks = inject(Blocks); protected servers = inject(Servers); protected busy = signal(''); private failed = signal('')
   protected STATE: Record<string, string> = { blocked: 'blocked', 'would-block': 'would be blocked', spared: 'never blocked', noticed: 'only noticed', undone: 'unblocked' }
   protected list = computed(() => this.blocks.lists().flatMap(l => l.list.map(d => ({ ...d, server: l.server }))).sort((a, b) => b.at - a.at))
-  protected problems = computed(() => [this.failed(), this.blocks.text(), ...this.blocks.lists().filter(l => l.text).map(l => `${this.servers.names().get(l.server)}: ${l.text}`)].filter(Boolean))
+  protected problems = computed(() => [this.failed(), this.blocks.text(), this.ranges.text(), ...(this.nets() ? this.ranges : this.blocks).lists().filter(l => l.text).map(l => `${this.servers.names().get(l.server)}: ${l.text}`)].filter(Boolean))
   constructor() { void this.blocks.load() }
   protected active(d: Decision) { return d.state === 'blocked' && d.until > Date.now() }
   protected async undo(d: Decision & { server: string }) {
@@ -135,7 +173,7 @@ export class ServerList {
 }
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink],
+  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, AbuseTab, PreviewList],
   template: `
     @if (server(); as s) {
       <header class="mb-4 flex flex-wrap items-center gap-2">
@@ -151,6 +189,13 @@ export class ServerList {
         <form class="mb-4 flex flex-wrap gap-2" (submit)="$event.preventDefault(); change('allow', { ip: ip.value.trim(), name: who.value.trim() }, ip.value + ' is never blocked from now on.')">
           <input hlmInput #ip class="!w-52" aria-label="Address or network" placeholder="203.0.113.5 or 203.0.113.0/24" required><input hlmInput #who class="!w-40" aria-label="Name" placeholder="Name, such as office" required><button hlmBtn type="submit">Never block</button></form>
       }
+      @if (tab() === 'allowed' && can('allowName')) {
+        <form class="mb-4 flex flex-wrap gap-2" (submit)="$event.preventDefault(); change('allowname', { host: host.value.trim(), name: whose.value.trim() }, 'The address of ' + host.value + ' is never blocked, also after it changes.')">
+          <input hlmInput #host class="!w-52" aria-label="Host name" placeholder="home.example.com" autocapitalize="off" spellcheck="false" required><input hlmInput #whose class="!w-40" aria-label="Name of this host" placeholder="Name, such as home" required><button hlmBtn type="submit" variant="outline">Follow this name</button></form>
+      }
+      @if (tab() === 'limits' && can('preview')) { <p class="mb-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground"><button hlmBtn variant="outline" (click)="trial().run('With the limits of now', [])">Show the last 7 days</button><span class="flex-1 basis-56">Who these limits would block. “Try” shows it for a changed limit, without saving it.</span></p> }
+      @if (tab() === 'limits') { <app-preview class="mb-4 block empty:hidden" [server]="s.id" /> }
+      @if (tab() === 'abuse') { <app-abuse [server]="s.id" [may]="can('setAbuse')" [blocks]="s.mode === 'block'" (done)="note.set($event)" (failed)="problem.set($event)" /> }
       <ul class="divide-y rounded-xl border bg-card text-sm empty:hidden">
         @switch (tab()) {
           @case ('modules') { @for (m of modules(); track m.name) {
@@ -164,10 +209,15 @@ export class ServerList {
               @if (can('rule')) { <select [attr.aria-label]="'What ' + r.id + ' does'" (change)="change('rule', { id: r.id, action: val($event) }, r.id + ' is changed.')">@for (a of ACTIONS; track a[0]) { <option [value]="a[0]" [selected]="a[0] === r.action">{{ a[1] }}{{ a[0] === r.original ? ' (original)' : '' }}</option> }</select> } @else { <span hlmBadge variant="secondary">{{ r.action }}</span> }</li> } }
           @case ('limits') { @for (l of limits(); track l.id) {
             <li class="flex flex-wrap items-center gap-3 px-3 py-2.5"><div class="min-w-48 flex-1"><p class="break-words">{{ l.explain }}</p><p class="text-xs text-muted-foreground">{{ l.id }}</p></div>
-              <form class="flex items-center gap-2" (submit)="$event.preventDefault(); change('limit', { id: l.id, count: +count.value, within: +within.value }, l.id + ' is changed.')">
+              <form class="flex flex-wrap items-center gap-2" (submit)="$event.preventDefault(); change('limit', amount(l, count, within, hours, suspect), l.id + ' is changed.')">
                 <input hlmInput #count class="!w-20" type="number" min="1" max="10000" aria-label="How many" [value]="l.count" [disabled]="!can('limit')">in<input hlmInput #within class="!w-24" type="number" min="10" max="86400" aria-label="Seconds" [value]="l.within" [disabled]="!can('limit')">seconds
+                <span class="flex items-center gap-2" [class.hidden]="!l.hours">blocks for<input hlmInput #hours class="!w-20" type="number" min="1" max="720" aria-label="Hours" [value]="l.hours" [disabled]="!can('limit')">hours</span>
+                <span class="flex items-center gap-2" [class.hidden]="!l.suspect">suspects after<input hlmInput #suspect class="!w-20" type="number" min="1" max="10000" aria-label="How many for suspects" [value]="l.suspect" [disabled]="!can('limit')"></span>
+                @if (can('preview')) { <button hlmBtn variant="ghost" size="sm" type="button" (click)="trial().run('If ' + l.id + ' were ' + count.value, [amount(l, count, within, hours, suspect)])">Try</button> }
                 @if (can('limit')) { <button hlmBtn variant="outline" size="sm" type="submit">Save</button> }</form></li> } }
-          @case ('allowed') { @for (a of allowed(); track a.id) {
+          @case ('allowed') {
+            @for (n of hosts(); track n.id) { <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p><span class="font-mono break-all">{{ n.host }}</span> {{ n.name }}</p><p class="break-words">{{ n.ips.length ? 'now ' + n.ips.join(', ') : 'no address yet' }}@if (n.problem) { <span class="text-destructive"> {{ n.problem }}</span> }</p><p class="text-xs text-muted-foreground">looked up {{ n.looked | date: 'MMM d, HH:mm' }} · by {{ n.by }}, {{ n.at | date: 'MMM d, HH:mm' }}</p></div>
+              @if (can('disallowName')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallowname', { id: n.id }, n.host + ' is no longer followed.')">Remove</button> }</li> } @for (a of allowed(); track a.id) {
             <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p><span class="font-mono break-all">{{ a.ip }}</span> {{ a.name }}</p><p class="text-xs text-muted-foreground">by {{ a.by }}, {{ a.at | date: 'MMM d, HH:mm' }}</p></div>
               @if (can('disallow')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallow', { id: a.id }, a.ip + ' is no longer on the list.')">Remove</button> }</li> } }
           @case ('changes') { @for (c of changes(); track c.id) { <li class="px-3 py-2.5"><p class="break-words">{{ c.what }}</p><p class="text-xs text-muted-foreground">{{ c.by }}, {{ c.at | date: 'MMM d, HH:mm' }}</p></li> } }
@@ -192,21 +242,25 @@ export class OneServer {
   private servers = inject(Servers); private router = inject(Router)
   protected server = computed(() => this.servers.list().find(s => s.id === this.id()))
   private online = computed(() => this.server()?.state === 'online')
-  protected tab = signal<'modules' | 'rules' | 'limits' | 'allowed' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
+  protected trial = viewChild.required(PreviewList); protected hosts = signal<AllowedName[]>([])
+  protected tab = signal<'modules' | 'rules' | 'limits' | 'allowed' | 'abuse' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
   protected modules = signal<ModuleInfo[]>([]); protected leaving = signal<ModuleInfo | undefined>(undefined); private off = viewChild<ElementRef<HTMLDialogElement>>('off'); private meanings = inject(Meanings)
   protected MODULE: Record<string, string> = { suggested: 'suggested', missing: 'not found here', broken: 'has a mistake' }
   protected rules = signal<Rule[]>([]); protected limits = signal<Limit[]>([]); protected allowed = signal<Allowed[]>([]); protected changes = signal<Change[]>([])
-  private ALL = [['modules', 'Modules'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['changes', 'Changes']] as const
-  /** Workers before 0.5 have no list of modules. */
-  protected tabs = computed(() => this.ALL.filter(t => t[0] !== 'modules' || this.can('modules')))
+  private ALL = [['modules', 'Modules'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
+  /** Older workers do not have all of them. */
+  protected tabs = computed(() => this.ALL.filter(t => !['modules', 'abuse'].includes(t[0]) || this.can(t[0])))
   protected ACTIONS = [['block', 'Block'], ['watch', 'Only watch'], ['off', 'Off']] as const
   protected LEVEL = LEVEL; protected val = value
-  protected empty = computed(() => !this[this.tab()]().length)
+  protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })
+  /** Older workers do not know hours and suspects, and refuse nothing they do not know. */
+  protected amount(l: Limit, count: HTMLInputElement, within: HTMLInputElement, hours: HTMLInputElement, suspect: HTMLInputElement) { return { id: l.id, count: +count.value, within: +within.value, ...(l.hours ? { hours: +hours.value } : {}), ...(l.suspect ? { suspect: +suspect.value } : {}) } }
   constructor() { effect(() => { this.tab(); if (this.online()) { this.note.set(''); void this.load() } }) }
   protected can(what: string) { return this.online() && this.servers.can(this.id(), what) }
   private async load() {
     const tab = this.tab(); this.loaded.set(false)
-    try { const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
+    if (tab === 'abuse') return void this.problem.set('')
+    try { if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
   }
   protected async change(what: string, body: unknown, done: string) {
     this.problem.set(''); this.note.set('')

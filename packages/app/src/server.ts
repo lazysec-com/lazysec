@@ -3,10 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { extname, join, normalize } from 'node:path'
-import { inviteProblem, isTailscale, problem, readInvite, type Invite, type Schema } from '@lazysec/api'
+import { HOST_NAME, inside, network, inviteProblem, overlap, isTailscale, problem, readInvite, type Invite, type Net, type Schema } from '@lazysec/api'
 import type { News } from './messages.ts'
 import { SHORTEST, type Vault } from './vault.ts'
-import { ask, CLEAN, cleanDecision, hello, Problem, Workers } from './workers.ts'
+import { ask, CLEAN, cleanAbuse, cleanLookup, cleanPreview, cleanScore, hello, Problem, Workers } from './workers.ts'
 
 /** The Tailscale address of this computer: on Linux the interface is called tailscale0, on a Mac utun and a number. */
 export function tailscaleAddress(all = networkInterfaces()): string | undefined {
@@ -30,6 +30,8 @@ const SAFE = {
 }
 const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, IDS: Schema = { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{12}$' } }
 const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
+const COUNT = { type: 'integer', minimum: 1, maximum: 10000 } as const, HOURS = { type: 'integer', minimum: 1, maximum: 720 } as const, PERCENT = { type: 'integer', minimum: 1, maximum: 100 } as const
+const ABUSE: Schema = { type: 'object', properties: { key: { type: 'string', pattern: '^([A-Za-z0-9]{20,200})?$' }, report: { type: 'boolean' }, list: { type: 'boolean' }, daily: { type: 'integer', minimum: 1, maximum: 100000 }, attack: PERCENT, other: PERCENT } }
 const PASSWORD: Schema = { type: 'object', required: ['password'], properties: { password: { type: 'string', maxLength: 500 } } }
 
 export type Options = { port: number; web: string; dev?: boolean; bind?: string; name?: string; cert?: string; key?: string }
@@ -180,11 +182,25 @@ export class App {
         return Response.json({ id: server.id, right: h.right })
       }
       case 'DELETE /api/servers/ID': if (!this.vault.remove(id![1]!)) throw new Problem(404, 'There is no such server'); this.workers.remove(id![1]!); return Response.json({ ok: true })
-      case 'GET /api/decisions': case 'GET /api/blocks': {
+      case 'GET /api/decisions': case 'GET /api/blocks': case 'GET /api/suspects': case 'GET /api/ranges': {
         const what = path.slice(5), out = await Promise.all(this.workers.states().map(async s => {
-          try { const list = await ask(this.workers.get(s.id).server, `/v1/${what}`); return { server: s.id, text: '', list: (Array.isArray(list) ? list : []).slice(0, 500).map(cleanDecision) } } catch (e) { return { server: s.id, text: (e as Error).message, list: [] } }
+          if (s.state === 'online' && !s.can.includes(what)) return { server: s.id, text: '', list: [] } // an older worker
+          try { const list = await ask(this.workers.get(s.id).server, `/v1/${what}`); return { server: s.id, text: '', list: (Array.isArray(list) ? list : []).slice(0, 500).map(CLEAN[what]!) } } catch (e) { return { server: s.id, text: (e as Error).message, list: [] } }
         }))
         return Response.json(out)
+      }
+      case 'POST /api/lookup': {
+        const b = await body({ type: 'object', required: ['ip'], properties: { ip: IP } }), ip = b.ip.split('/')[0]
+        return Response.json(await Promise.all(this.workers.states().filter(s => s.state === 'online' && s.can.includes('lookup')).map(async s => {
+          try { return { server: s.id, text: '', found: cleanLookup(await ask(this.workers.get(s.id).server, `/v1/lookup/${encodeURIComponent(ip)}`)) } } catch (e) { return { server: s.id, text: (e as Error).message, found: null } }
+        })))
+      }
+      case 'POST /api/standing': {
+        const b = await body({ type: 'object', required: ['ips'], properties: { ips: { type: 'array', items: IP } } }), ips = [...new Set<string>(b.ips)].slice(0, 500)
+        return Response.json(Object.fromEntries(await Promise.all(this.workers.states().filter(s => s.state === 'online').map(async s => {
+          const { blocked, allowed } = await this.standing(s.id), one = (ip: string) => { const n = network(ip); return !n ? '' : blocked.some(b => overlap(b, n)) ? 'blocked' : inside(ip.split('/')[0]!, allowed) ? 'allowed' : '' }
+          return [s.id, Object.fromEntries(ips.map(ip => [ip, one(ip)]).filter(x => x[1]))] as const
+        }))))
       }
       case 'POST /api/block': {
         const b = await body({ type: 'object', required: ['ip', 'servers', 'hours'], properties: { ip: IP, servers: IDS, hours: { type: 'integer', minimum: 1, maximum: 8760 }, reason: { type: 'string', maxLength: 200 } } })
@@ -198,17 +214,40 @@ export class App {
     // One server. The worker checks the right of the key again, and every value.
     if (id?.[2]) {
       const link = this.workers.get(id[1]!), what = id[2], clean = CLEAN[what], go = async (path: string, method: string, v?: unknown) => { await ask(link.server, path, { method, body: v }); void link.refresh().catch(() => {}); return Response.json({ ok: true }) }
+      const same = (c: (v: unknown) => unknown) => async (path: string, method: string, v?: unknown, wait?: number) => Response.json(c(await ask(link.server, path, { method, body: v, wait })))
+      if (method === 'GET' && what === 'abuse') return same(cleanAbuse)('/v1/abuse', 'GET')
       if (method === 'GET' && clean) { const list = await ask(link.server, `/v1/${what}`); return Response.json((Array.isArray(list) ? list : []).slice(0, 1000).map(clean)) }
       if (method === 'POST') switch (what) {
         case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }) }
         case 'module': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/modules/${b.id}`, 'PATCH', { on: b.on }) }
-        case 'limit': { const b = await body({ type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400 } } }); return go(`/v1/limits/${b.id}`, 'PATCH', { count: b.count, within: b.within }) }
+        case 'limit': { const b = await body({ type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400 }, hours: HOURS, suspect: COUNT } }), { id, ...rest } = b; return go(`/v1/limits/${id}`, 'PATCH', rest) }
+        case 'preview': { const b = await body({ type: 'object', properties: { limits: { type: 'array', items: { type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: COUNT, within: { type: 'integer', minimum: 10, maximum: 86400 }, hours: HOURS, suspect: COUNT } } } } }); return same(cleanPreview)('/v1/preview', 'POST', b, 120000) }
+        case 'score': { const b = await body({ type: 'object', required: ['ip'], properties: { ip: IP } }); return same(cleanScore)(`/v1/lookup/${encodeURIComponent(b.ip)}/score`, 'POST') }
+        case 'checked': { const b = await body({ type: 'object', required: ['ip'], properties: { ip: IP } }); return go(`/v1/suspects/${encodeURIComponent(b.ip)}/checked`, 'POST') }
+        case 'retract': { const b = await body({ type: 'object', required: ['ip'], properties: { ip: IP } }); return go(`/v1/reports/${encodeURIComponent(b.ip)}`, 'DELETE') }
+        case 'endrange': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/ranges/${b.id}`, 'DELETE') }
+        case 'allowname': { const b = await body({ type: 'object', required: ['host', 'name'], properties: { host: { type: 'string', pattern: HOST_NAME }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/names', 'POST', b) }
+        case 'disallowname': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/names/${b.id}`, 'DELETE') }
+        case 'abuse': { const b = await body(ABUSE); return go('/v1/abuse', 'PATCH', b) }
         case 'allow': { const b = await body({ type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$' }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/allowed', 'POST', { ip: b.ip, name: b.name }) }
         case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }
         case 'update': return go('/v1/update', 'POST')
       }
     }
     throw new Problem(404, 'There is nothing here')
+  }
+  /** Who is blocked or allowed there, asked again after a few seconds. */
+  private known = new Map<string, { at: number; lists: Promise<{ blocked: Net[]; allowed: Net[] }> }>()
+  private standing(id: string) {
+    const old = this.known.get(id)
+    if (old && old.at > Date.now() - 1500) return old.lists
+    const server = this.workers.get(id).server, get = async (what: string, most: number): Promise<any[]> => { try { const l = await ask(server, `/v1/${what}`); return Array.isArray(l) ? l.slice(0, most) : [] } catch { return [] } }
+    const lists = Promise.all([get('blocks', 50000), get('allowed', 2000), get('names', 500)]).then(([b, a, n]) => {
+      const nets = (l: unknown[]) => l.map(x => typeof x === 'string' ? network(x) : undefined).filter(x => !!x)
+      return { blocked: nets(b.map(x => x?.ip)), allowed: nets([...a.map(x => x?.ip), ...n.flatMap(x => Array.isArray(x?.ips) ? x.ips.slice(0, 10) : [])]) }
+    })
+    this.known.set(id, { at: Date.now(), lists })
+    return lists
   }
   private some(ids: string[]) { const list = [...new Set(ids)]; if (!list.length) throw new Problem(400, 'Choose at least one server'); for (const i of list) this.workers.get(i); return list }
 
