@@ -6,6 +6,7 @@ not() { if "$@" >/dev/null 2>&1; then echo "should have failed: $*"; return 1; f
 until systemctl is-active -q nginx ssh; do systemctl start nginx ssh || true; sleep .3; done
 W=/srv/release; mkdir -p $W /srv/pack; cp /packages/key /packages/other /srv/; chmod 600 /srv/key /srv/other
 (cd $W; exec python3 -m http.server 8099 --bind 127.0.0.1 >/srv/requests 2>&1) & disown
+for _ in $(seq 100); do if curl -s -m 1 -o /dev/null http://127.0.0.1:8099/; then break; fi; sleep .2; done
 P="lazysec-worker-linux-$ARCH.tar.gz"; cp /packages/install-worker.sh $W/; HAVE=$(tar -xzOf "/packages/$P" lazysec-worker/lazysec-worker >/srv/w; chmod +x /srv/w; /srv/w version)
 ago() { date -u -d "$1 ago" +%Y-%m-%dT%H:%M:%SZ; }
 release() { # VERSION PACKAGE AGE URGENT [KEY] [PURPOSE]

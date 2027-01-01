@@ -1,0 +1,47 @@
+[Unit]
+Description=lazysec: passes the logs of Docker containers to the worker
+Documentation=https://github.com/lazysec-com/lazysec
+After=docker.service
+# It starts, stops and is updated together with the worker.
+PartOf=lazysec-worker.service
+StartLimitIntervalSec=0
+
+[Service]
+# Docker's socket is as good as root. So the worker never gets it: only this small program does, and it can only
+# list running containers and pass on their logs. It has no network and no other rights.
+ExecStart=/usr/local/bin/lazysec-worker docker-logs
+DynamicUser=yes
+Group=lazysec
+SupplementaryGroups=docker
+RuntimeDirectory=lazysec-docker
+RuntimeDirectoryMode=0750
+UMask=0007
+Restart=always
+RestartSec=10
+UnsetEnvironment=BUN_OPTIONS BUN_BE_BUN BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_CONFIG_FILE NODE_OPTIONS LD_PRELOAD LD_LIBRARY_PATH
+WorkingDirectory=/
+InaccessiblePaths=-/etc/lazysec -/var/lib/lazysec
+MemoryMax=300M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=lazysec-worker.service

@@ -8,7 +8,7 @@ See what is happening on your servers in real time, understand it in plain words
 
 ## The worker
 
-`lazysec-worker` runs on a Linux server. It reads logs (now Nginx and SSH), finds attacks with the rules from [lazysec-modules](https://github.com/lazysec-com/lazysec-modules), remembers them in a small database and answers over an HTTP API.
+`lazysec-worker` runs on a Linux server. It reads logs (now Nginx, also in Docker containers, and SSH), finds attacks with the rules from [lazysec-modules](https://github.com/lazysec-com/lazysec-modules), remembers them in a small database and answers over an HTTP API.
 
 - It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
@@ -64,6 +64,21 @@ You can add one of your own, only on the server itself. It is tested with its sa
 sudo lazysec-worker module add ./my-module        # a folder with module.toml, rules.toml and samples.toml
 sudo lazysec-worker module remove my-module
 ```
+
+### Docker
+
+To also read the logs of your containers, on the server:
+
+```
+sudo lazysec-worker docker on                     # or off
+```
+
+Whoever may use Docker's socket can do anything on a server, so the worker never gets it. A second small service, `lazysec-docker`, does: it can only list running containers and pass on their logs, is not root, and has no network. It cannot be turned on through the API.
+
+A module finds its containers by the name of their image, such as `nginx`. For an image of your own, name the module in a label: `lazysec.module: nginx`. With `none`, a container is never read.
+
+- Only give this label to containers you trust: a container can write any address into its log, and so get it blocked.
+- Behind a proxy, a container sees the address of the proxy. That is never blocked, but attackers are then only found if the proxy's own log is read, or if Nginx in the container knows the real address (`real_ip_header`).
 
 ### Blocking
 

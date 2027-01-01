@@ -90,6 +90,7 @@ export class Store {
     this.db.query('DELETE FROM events WHERE at < ? OR id <= ?').run(now - days * 86400000, this.lastEvent() - most)
     this.db.query('DELETE FROM decisions WHERE at < ? AND until < ?').run(now - Math.max(days, 31) * 86400000, now)
     this.db.query('DELETE FROM trusted WHERE at < ?').run(now - 31 * 86400000)
+    this.db.query("DELETE FROM positions WHERE source LIKE 'docker: %' AND substr(value, 66) < ?").run(new Date(now - 30 * 86400000).toISOString()) // containers that are long gone
     this.db.query('DELETE FROM hours WHERE hour < ?').run(Math.floor(now / 3600000) - 24 * 8)
     this.db.query('DELETE FROM changes WHERE id <= (SELECT max(id) FROM changes) - 10000').run()
   }

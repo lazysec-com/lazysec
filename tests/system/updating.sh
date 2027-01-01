@@ -49,7 +49,7 @@ release 9.0.3 /srv/wrong.tar.gz '1 minute' no; not lazysec-worker update; runs 9
 lazysec-worker update --auto off >/dev/null; /srv/w version >/dev/null; rm -rf /opt/lazysec-worker; tar -C /opt -xzf "/packages/$P"; /opt/lazysec-worker/lazysec-worker install --yes >/tmp/out 2>&1; runs "$HAVE"; grep -q '^blocking = true' /etc/lazysec/config.toml; grep -q '^updates = "off"' /etc/lazysec/config.toml
 release 9.0.1 "$N" '1 minute' no; READ=$(lazysec-worker key add r --read | head -1); sleep 1.5; KEY=$READ api /v1/update -X POST | grep -q 'may only read'; runs "$HAVE"
 systemctl stop lazysec-update.path; timer; systemctl is-active -q lazysec-update.path  # the hourly check repairs it
-api /v1/update -X POST | grep -q '"ok":true'; api /v1/update -X POST | grep -q 'less than a minute'; for _ in $(seq 60); do sleep 1; if runs 9.0.1 2>/dev/null && state '"updated"'; then break; fi; done; runs 9.0.1; api /v1/changes | grep -q 'my-laptop","what":"asked for an update'; [ ! -e /var/lib/lazysec/update-requested ]
+api /v1/update -X POST >/tmp/u1 & one=$!; api /v1/update -X POST >/tmp/u2; wait $one; cat /tmp/u1 /tmp/u2 | grep -q '"ok":true'; cat /tmp/u1 /tmp/u2 | grep -q 'less than a minute'; for _ in $(seq 60); do sleep 1; if runs 9.0.1 2>/dev/null && state '"updated"'; then break; fi; done; runs 9.0.1; api /v1/changes | grep -q 'my-laptop","what":"asked for an update'; [ ! -e /var/lib/lazysec/update-requested ]
 ok "installing again keeps the settings; a write key can ask for an update, a read key cannot"
 
 rm /etc/lazysec/config.toml; /opt/lazysec-worker/lazysec-worker install --yes >/tmp/out 2>&1; grep -q 'It runs, and only watches' /tmp/out; not grep -q lzs_ /tmp/out; runs "$HAVE"; [ ! -e /etc/lazysec/config.toml ]

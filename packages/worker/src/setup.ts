@@ -4,7 +4,9 @@ import { basename, dirname, join } from 'node:path'
 import { BUILD, VERSION } from './build.ts'
 import { addKey, readKeys } from './keys.ts'
 import { Catalog } from './catalog.ts'
-import { loadAll, loadModule, toml } from './modules.ts'
+import UNIT from '../../../install/lazysec-docker.service' with { type: 'text' }
+import { DOCKER, fits, HELPER, listContainers } from './docker.ts'
+import { loadAll, loadModule, toml, type Module } from './modules.ts'
 import { decide, fetchPackage, MODULES, newer, newest, NotThere, type Release, type Setting, type State } from './release.ts'
 import { testModules } from './samples.ts'
 import { tailscaleAddress } from './server.ts'
@@ -113,7 +115,7 @@ export async function install(given: Answers): Promise<number> {
 
   const again = existsSync(join(ETC, 'keys.json')) || existsSync(CONFIG) || !!current(), modules = loadAll(join(from, 'modules'))
   console.log(`\nlazysec-worker ${VERSION}\n\nIt will read:`)
-  for (const m of modules) for (const s of m.sources) for (const t of s.type === 'journal' ? [`the journal of ${s.units.join(', ')}`] : findFiles(s.paths)) console.log(`  ${m.name.padEnd(8)} ${t}`)
+  for (const m of modules) for (const s of m.sources) for (const t of s.type === 'docker' ? [] : s.type === 'journal' ? [`the journal of ${s.units.join(', ')}`] : findFiles(s.paths)) console.log(`  ${m.name.padEnd(8)} ${t}`)
   const ts = tailscaleAddress()
   console.log(`\nIts API answers on this server itself${ts ? ` and on its Tailscale address ${ts}` : '. There is no Tailscale address yet; it is added by itself when there is one'}.`)
   console.log(`It adds the user lazysec, four systemd units, and files in ${LIB}, ${ETC} and ${DATA}. Nothing else is changed.\n`)
@@ -138,6 +140,7 @@ export async function install(given: Answers): Promise<number> {
   must('systemctl', 'enable', '--quiet', '--now', ...STARTED)
   rmSync('/usr/local/share/lazysec', { recursive: true, force: true }) // where 0.2 kept its modules
 
+  refreshDocker()
   console.log(`\nIt runs, and ${settings().blocking === true ? 'blocks attackers' : 'only watches'}.`)
   if (!readKeys(join(ETC, 'keys.json')).length) {
     let name = 'laptop'
@@ -150,9 +153,9 @@ export async function install(given: Answers): Promise<number> {
 export function remove(sure: boolean): number {
   needRoot()
   if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to remove it without a question'); if (!yes('Remove lazysec-worker with its settings, keys, history and blocks?', false)) return 1 }
-  run('systemctl', 'disable', '--now', ...STARTED); run('systemctl', 'stop', 'lazysec-update.service')
+  run('systemctl', 'disable', '--now', 'lazysec-docker.service'); run('systemctl', 'disable', '--now', ...STARTED); run('systemctl', 'stop', 'lazysec-update.service')
   run('nft', 'delete', 'table', 'inet', 'lazysec')
-  for (const f of [BIN, LIB, ETC, DATA, UPDATES, '/usr/local/share/lazysec', ...UNITS.map(u => join(SYSTEMD, u))]) rmSync(f, { recursive: true, force: true })
+  for (const f of [BIN, LIB, ETC, DATA, UPDATES, '/usr/local/share/lazysec', ...UNITS.map(u => join(SYSTEMD, u)), HELPING]) rmSync(f, { recursive: true, force: true })
   run('systemctl', 'daemon-reload'); run('userdel', 'lazysec')
   console.log('lazysec-worker is removed, with its settings, keys, history and blocks.')
   return 0
@@ -165,6 +168,7 @@ function saveState(s: State) { const f = join(UPDATES, 'state.json'); writeFileS
 export async function updateNow(setting: Setting): Promise<number> {
   needRoot()
   const asked = [REQUEST, ASKED].filter(f => { try { lstatSync(f); rmSync(f); return true } catch { return false } }).length > 0, code = await workerNow(setting, asked)
+  if (current() === VERSION) refreshDocker()
   // After a new worker, which has its own modules, the next hour is early enough.
   if (!BUILD.signers || (setting === 'off' && !asked) || current() !== VERSION) return code
   return await modulesNow(setting, asked) || code
@@ -248,6 +252,39 @@ export function askUpdate(): number {
   console.log(s.text); if (s.modules) console.log(s.modules.text)
   return [s.state, s.modules?.state].some(x => x === 'failed' || x === 'problem') ? 1 : 0
 }
+// The unit is inside the program, not beside it: an older updater would not know this file.
+const HELPING = join(SYSTEMD, 'lazysec-docker.service')
+const placeDocker = () => { writeFileSync(`${HELPING}.new`, UNIT, { mode: 0o644 }); chmodSync(`${HELPING}.new`, 0o644); renameSync(`${HELPING}.new`, HELPING); must('systemctl', 'daemon-reload') }
+/** After an update, if the owner uses it. */
+function refreshDocker() {
+  if (!existsSync(HELPING) || readFileSync(HELPING, 'utf8') === UNIT) return
+  try { placeDocker(); run('systemctl', 'try-restart', 'lazysec-docker.service') } catch (e) { console.error(`lazysec-docker: ${(e as Error).message}`) }
+}
+/** Only here on the server: reading containers needs rights that equal root, so no key can turn it on. */
+export async function dockerOn(sure: boolean, modules: Module[]): Promise<number> {
+  needRoot()
+  if (!current()) throw new Error('Install lazysec-worker first')
+  if (!existsSync(DOCKER)) throw new Error(`Docker was not found here: there is no ${DOCKER}`)
+  const group = run('getent', 'group', 'docker').text.split(':')[2]
+  if (!group || Number(group) !== statSync(DOCKER).gid) throw new Error(`${DOCKER} does not belong to the group docker, so it cannot be read without full root rights. This installation of Docker is not supported`)
+  console.log(`This lets lazysec read the logs of your containers.\n\nWhoever may use Docker's socket can do anything on this server. So the worker does not get it: a second small\nservice, lazysec-docker, does. It can only list running containers and pass on their logs, and has no network.\n`)
+  if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to turn it on without a question'); if (!yes('Turn it on?')) { console.log('Nothing was changed.'); return 1 } }
+  placeDocker(); must('systemctl', 'enable', '--quiet', 'lazysec-docker.service'); must('systemctl', 'restart', 'lazysec-docker.service')
+  let list, why = ''
+  for (let i = 0; i < 20 && !list; i++) { await Bun.sleep(500); try { list = await listContainers(HELPER) } catch (e) { why = (e as Error).message } }
+  if (!list) throw new Error(`It was turned on, but does not answer: ${why}. See: journalctl -u lazysec-docker`)
+  for (const c of list) console.log(`  ${c.name.padEnd(30)} ${modules.filter(m => fits(m, c)).map(m => m.name).join(', ') || 'no module for it'}`)
+  console.log(`${list.length ? '' : 'No container is running now. '}It is on. Modules that are switched on read their containers from now on; others are suggested: sudo lazysec-worker modules`)
+  return 0
+}
+export function dockerOff(): number {
+  needRoot()
+  if (!existsSync(HELPING)) { console.log('It was not on.'); return 0 }
+  run('systemctl', 'disable', '--now', 'lazysec-docker.service'); rmSync(HELPING, { force: true }); run('systemctl', 'daemon-reload')
+  console.log('Containers are no longer read.')
+  return 0
+}
+
 /** A module of the owner. Only here on the server: no key and no program elsewhere can add one. */
 export function addModule(from: string, official: string, config: string): number {
   needRoot()

@@ -3,7 +3,7 @@ import type { Schema } from './schema.ts'
 export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 
-export const API = { major: 1, minor: 4 } as const
+export const API = { major: 1, minor: 5 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'

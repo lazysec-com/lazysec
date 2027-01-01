@@ -6,6 +6,7 @@ import { PORT, writeInvite, type Right } from '@lazysec/api'
 import { Blocker, undo } from './blocker.ts'
 import { Catalog } from './catalog.ts'
 import { BUILD, VERSION } from './build.ts'
+import { HELPER, listContainers, serveLogs } from './docker.ts'
 import { Engine } from './engine.ts'
 import { Firewall } from './firewall.ts'
 import { address, network, visitor } from './ip.ts'
@@ -14,7 +15,7 @@ import { loadAll, toml } from './modules.ts'
 import type { Setting } from './release.ts'
 import { testModules } from './samples.ts'
 import { Api, ownAddresses, tailscaleAddress } from './server.ts'
-import { addModule, askUpdate, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
+import { addModule, askUpdate, dockerOff, dockerOn, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
 
@@ -35,6 +36,7 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker module on|off NAME           switch one on or off
   lazysec-worker module add FOLDER            one of your own; it only watches until you change its rules
   lazysec-worker module remove NAME           one of your own
+  lazysec-worker docker on|off                read the logs of Docker containers, or stop that
   lazysec-worker sources                      which logs would be read
   lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early]   from the unpacked download
   lazysec-worker test FOLDER                  check modules with their samples
@@ -99,6 +101,7 @@ async function main(args: string[]): Promise<number> {
       engine.remember(Date.now())
       const api = new Api(engine, store, new Keys(keyFile), config.port, config.name, config.tailscale), sources = new Sources(engine, api.publish)
       api.sources = sources; api.blocker = blocker; api.catalog = catalog
+      catalog.containers = () => sources.containers
       if (BUILD.signers) api.updates = { setting: config.updates, state: readState, request: REQUEST }
       await blocker.sync()
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
@@ -169,7 +172,9 @@ async function main(args: string[]): Promise<number> {
       return 0
     }
     case 'modules': {
-      const store = openStore(folders.data, true), list = new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules).list(Date.now())
+      const store = openStore(folders.data, true), catalog = new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules), inside = existsSync(HELPER) ? await listContainers().catch(() => []) : []
+      catalog.containers = () => inside
+      const list = catalog.list(Date.now())
       for (const m of list) console.log(`${m.name.padEnd(16)} ${m.state.padEnd(10)} ${m.text || [m.description, m.own ? 'your own' : '', m.found].filter(Boolean).join('; ')}`)
       if (list.some(m => m.state === 'suggested')) console.log('\nSwitch on what is suggested: sudo lazysec-worker module on NAME')
       store.close()
@@ -185,11 +190,22 @@ async function main(args: string[]): Promise<number> {
       if (second === 'remove' && third) return removeModule(third, folders.config)
       throw new Error('Usage: lazysec-worker module on|off NAME, module add FOLDER, or module remove NAME')
     }
+    case 'docker': {
+      if (second === 'on') return dockerOn(flags.has('--yes'), loadAll(folders.modules))
+      if (second === 'off') return dockerOff()
+      throw new Error('Usage: lazysec-worker docker on, or docker off')
+    }
+    case 'docker-logs': { // the service lazysec-docker
+      const server = serveLogs()
+      await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
+      await server.stop(true)
+      return 0
+    }
     case 'sources': {
       for (const m of loadAll(folders.modules, readConfig(folders.config).modules)) {
         console.log(`${m.name}: ${m.description}`)
-        for (const s of m.sources) for (const text of s.type === 'journal' ? [`journal of ${s.units.join(', ')}`] : findFiles(s.paths)) console.log(`  ${text}`)
-        if (m.sources.every(s => s.type === 'file' && !findFiles(s.paths).length)) console.log('  nothing found')
+        for (const s of m.sources) for (const text of s.type === 'docker' ? [] : s.type === 'journal' ? [`journal of ${s.units.join(', ')}`] : findFiles(s.paths)) console.log(`  ${text}`)
+        if (m.sources.every(s => s.type === 'docker' || (s.type === 'file' && !findFiles(s.paths).length))) console.log('  nothing found')
       }
       console.log(`Tailscale address: ${tailscaleAddress() ?? 'none'}`)
       return 0

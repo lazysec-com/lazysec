@@ -2,6 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModuleInfo } from '@lazysec/api'
+import { fits, type Container } from './docker.ts'
 import { loadAll, loadModule, type Module } from './modules.ts'
 import { findFiles } from './sources.ts'
 import type { Store } from './store.ts'
@@ -22,6 +23,8 @@ export function found(m: Module, slices = SLICES): string {
 
 export class Catalog {
   readonly modules: Module[]
+  /** Running containers, if their logs may be read. */
+  containers: () => Container[] = () => []
   readonly own = new Set<string>()
   readonly broken: { name: string; text: string }[] = []
   constructor(official: string, ownFolder: string, private store: Store, private fixed: string[] | undefined, private find = found) {
@@ -59,7 +62,7 @@ export class Catalog {
   list(now: number): ModuleInfo[] {
     const set = this.store.settings<boolean>('module'), today = this.store.today(now)
     return [...this.modules.map((m): ModuleInfo => {
-      const why = this.find(m)
+      const c = this.containers().filter(c => fits(m, c)), why = [this.find(m), c.length ? `container ${c.slice(0, 3).map(x => x.name).join(', ')}${c.length > 3 ? ` and ${c.length - 3} more` : ''}` : ''].filter(Boolean).join(', ')
       return {
         name: m.name, description: m.description, state: this.on(m, set) ? 'on' : set.get(m.name) === false || this.fixed ? 'off' : why ? 'suggested' : 'missing', found: why, own: this.own.has(m.name),
         rules: m.rules.length, today: m.rules.reduce((n, r) => n + (today.get(r.id) ?? 0), 0), protects: m.events.some(e => e.trusts), fixed: !!this.fixed, text: '',

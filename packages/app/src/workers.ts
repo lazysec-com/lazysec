@@ -68,7 +68,7 @@ class Link {
   private last: number | undefined
   constructor(readonly server: Server, private tell: (n: News) => void) {
     const { id, name, address, port } = server
-    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', since: Date.now() }
+    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', docker: '', since: Date.now() }
     void this.run()
   }
   close() { this.stop.abort() }
@@ -80,7 +80,7 @@ class Link {
   }
   async refresh() {
     const s = await ask(this.server, '/v1/status') as Record<string, any>
-    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), lines: number(s?.lines), updates: text(s?.updates?.setting, 10) })
+    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), lines: number(s?.lines), updates: text(s?.updates?.setting, 10), docker: text(s?.docker?.state, 10) })
   }
   private event(v: unknown) {
     const e = cleanEvent(v)

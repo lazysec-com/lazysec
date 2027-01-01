@@ -1,6 +1,7 @@
 /** Follows log files and the systemd journal, and continues where it stopped after a restart. */
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { fits, followLogs, hasDocker, HELPER, Lines, listContainers, since, type Container } from './docker.ts'
 import type { Engine, Line } from './engine.ts'
 import type { Module, Source } from './modules.ts'
 import type { Event } from '@lazysec/api'
@@ -153,15 +154,56 @@ class JournalSource {
   close() { this.stopped = true; this.process?.kill() }
 }
 
+/** One container. The place is its id and the time of the last line, so a new container with the same name is read from its start. */
+class ContainerSource {
+  readonly key: string
+  state: SourceState
+  private stop = new AbortController()
+  constructor(readonly container: Container, readonly module: Module, private engine: Engine, private publish: Publish, fresh: boolean, private helper: string) {
+    this.key = `docker: ${module.name} ${container.name}`
+    this.state = { module: module.name, name: `container ${container.name}`, state: 'waiting', text: '' }
+    const saved = engine.store.position(this.key)
+    if (!saved?.startsWith(`${container.id} `)) engine.store.setPosition(this.key, `${container.id} ${!saved && fresh ? new Date().toISOString().replace('Z', '000000Z') : '1970-01-01T00:00:00.000000000Z'}`)
+    void this.run()
+  }
+  private async run() {
+    while (!this.stop.signal.aborted) {
+      try { await this.follow(); this.state.text = 'stopped' } catch (e) { this.state.text = (e as Error).message }
+      if (this.stop.signal.aborted) return
+      this.state.state = 'waiting'
+      await Bun.sleep(5000)
+    }
+  }
+  private async follow() {
+    let last = this.engine.store.position(this.key)!.slice(65)
+    const lines = new Lines(), from = last, parts = await followLogs(this.container.id, since(from), this.stop.signal, this.helper)
+    this.state.state = 'reading'; this.state.text = ''
+    for await (const p of parts) {
+      if (this.stop.signal.aborted) return
+      // Docker repeats the line at the place itself. The two streams of a container may be slightly out of order.
+      const fresh = lines.add(p).filter(l => l.time > from)
+      if (!fresh.length) continue
+      for (const l of fresh) if (l.time > last) last = l.time
+      this.publish(this.engine.take(this.module, fresh.filter(l => l.text).map(l => ({ text: l.text, at: Date.parse(l.time) })), Date.now(), this.key, `${this.container.id} ${last}`))
+      await Bun.sleep(0)
+    }
+  }
+  close() { this.stop.abort() }
+}
+
 export class Sources {
+  containers: Container[] = []
+  private reading = new Map<string, ContainerSource>()
+  private seen: Set<string> | undefined
+  docker: { state: 'missing' | 'off' | 'on' | 'problem'; text: string } = { state: 'missing', text: '' }
   files = new Map<string, FileSource>()
   journals: JournalSource[] = []
   private stopped = false
   private looked = 0
-  constructor(private engine: Engine, private publish: Publish) {
+  constructor(private engine: Engine, private publish: Publish, private helper = HELPER) {
     for (const m of engine.modules) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, engine, publish))
     this.look(true)
-    void Promise.all(this.journals.map(j => j.ready)).then(() => this.loop())
+    void Promise.all(this.journals.map(j => j.ready)).then(() => { void this.loop(); void this.dockers() })
   }
   /** After modules were switched on or off. What happens while one is off is not read later: old attacks are not news. */
   use() {
@@ -171,6 +213,8 @@ export class Sources {
       // Once it is on again, it looks at who logged in meanwhile.
       j.close(); this.engine.store.dropPosition(j.key); this.engine.store.dropPosition(`before ${j.key}`)
     }
+    for (const [k, c] of this.reading) if (!on.has(c.module)) { c.close(); this.reading.delete(k); this.engine.store.dropPosition(c.key) }
+    this.place()
     const read = this.journals = this.journals.filter(j => on.has(j.module))
     for (const m of this.engine.modules) if (!read.some(j => j.module === m)) for (const s of m.sources) if (s.type === 'journal') this.journals.push(new JournalSource(s, m, this.engine, this.publish))
     this.look(true)
@@ -195,8 +239,28 @@ export class Sources {
       if (!more) await Bun.sleep(200)
     }
   }
-  states(): SourceState[] { return [...this.journals, ...this.files.values()].map(s => s.state) }
-  close() { this.stopped = true; for (const s of [...this.journals, ...this.files.values()]) s.close() }
+  /** Looks for containers every few seconds, if the owner allowed it on this server. */
+  private async dockers() {
+    while (!this.stopped) {
+      if (!existsSync(this.helper)) this.docker = { state: hasDocker() ? 'off' : 'missing', text: '' }
+      else try {
+        this.containers = await listContainers(this.helper)
+        if (this.stopped) return
+        this.docker = { state: 'on', text: '' }; this.place()
+        this.seen = new Set(this.containers.map(c => c.id))
+      } catch (e) { this.docker = { state: 'problem', text: (e as Error).message.slice(0, 200) } }
+      if (this.docker.state === 'off' || this.docker.state === 'missing') { this.containers = []; this.seen = undefined; this.place() }
+      await Bun.sleep(5000)
+    }
+  }
+  private place() {
+    const want = new Map<string, { c: Container; m: Module }>(this.containers.flatMap(c => this.engine.modules.filter(m => fits(m, c)).map(m => [`${m.name} ${c.id}`, { c, m }] as const)))
+    for (const [k, r] of this.reading) if (!want.has(k)) { r.close(); this.reading.delete(k) }
+    // What a container wrote before lazysec looked at it is not news. One that started later is read from its start.
+    for (const [k, { c, m }] of want) if (!this.reading.has(k)) this.reading.set(k, new ContainerSource(c, m, this.engine, this.publish, !this.seen || this.seen.has(c.id), this.helper))
+  }
+  states(): SourceState[] { return [...this.journals, ...this.files.values(), ...this.reading.values()].map(s => s.state) }
+  close() { this.stopped = true; for (const s of [...this.journals, ...this.files.values(), ...this.reading.values()]) s.close() }
 }
 
 export function findFiles(paths: string[]): string[] {

@@ -6,7 +6,7 @@ import type { Action } from '@lazysec/api'
 import { pattern } from './pattern.ts'
 
 export const FORMAT = 1
-export type Source = { type: 'file'; paths: string[] } | { type: 'journal'; units: string[]; programs: string[] }
+export type Source = { type: 'file'; paths: string[] } | { type: 'journal'; units: string[]; programs: string[] } | { type: 'docker'; images: string[] }
 export type EventKind = { name: string; pattern: RegExp; types: Record<string, 'url' | 'clf'>; keep: string[]; text: string; trusts: boolean }
 export type Test = { field: string; match: RegExp | Set<string> }
 export type LimitKind = { id: string; module: string; count: number; within: number; distinct: string | null; explain: string }
@@ -84,12 +84,13 @@ export function loadModule(folder: string): Module {
   const detect: Detect = { services: d.list('services', /^[A-Za-z0-9@_.-]+\.service$/, []), files: d.list('files', /^\/(etc|run|usr|var\/lib)\/[A-Za-z0-9_.@\/-]+$/, []), on: d.text('default', /^(on|suggest)$/, 'suggest') === 'on' }
   if (detect.files.some(f => f.split('/').includes('..'))) throw new Error(`${file}: files may not contain ..`)
   const sources = tables(head, 'source', file).map((t): Source => {
-    const r = new Reader(t, `${file}, source`, ['type', 'paths', 'units', 'programs']), type = r.text('type', /^(file|journal)$/)
+    const r = new Reader(t, `${file}, source`, ['type', 'paths', 'units', 'programs', 'images']), type = r.text('type', /^(file|journal|docker)$/)
     if (type === 'file') {
       const paths = r.list('paths', /^\/var\/log\/[A-Za-z0-9_.*\/-]+$/)
       if (paths.some(p => p.split('/').includes('..'))) throw new Error(`${file}: paths may not contain ..`)
       return { type, paths }
     }
+    if (type === 'docker') return { type, images: r.list('images', /^[a-z0-9][a-z0-9._:\/-]{0,200}$/) }
     return { type: 'journal', units: r.list('units', /^[A-Za-z0-9@_.-]+\.service$/), programs: r.list('programs', /^[A-Za-z0-9_.-]+$/) }
   })
   const events = tables(head, 'event', file).map((t): EventKind => {

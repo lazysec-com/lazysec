@@ -18,7 +18,7 @@ ip -n out route add default via 203.0.113.1
 ip netns add app; ip link add a0 type veth peer name a1 netns app; ip addr add 172.30.9.1/24 dev a0; ip link set a0 up; ip -n app addr add 172.30.9.2/24 dev a1; ip -n app link set a1 up; ip -n app route add default via 172.30.9.1
 mkdir -p /tmp/app; echo app >/tmp/app/index.html; (cd /tmp/app; exec ip netns exec app python3 -m http.server 80 >/dev/null 2>&1) & disown
 nft 'add table ip fakedocker; add chain ip fakedocker pre { type nat hook prerouting priority -100; }; add rule ip fakedocker pre ip daddr 203.0.113.1 tcp dport 8080 dnat to 172.30.9.2:80'
-sleep 1
+for _ in $(seq 100); do if curl -s -m 1 -o /dev/null http://172.30.9.2/; then break; fi; sleep .2; done; sleep 1
 from() { ip netns exec out curl -gs -m 2 --interface "$1" "http://${3:-203.0.113.1}$2"; }
 six() { ip netns exec out curl -gs -m 2 --interface "$1" "http://[2001:db8:5::1]$2"; }
 scan() { for p in .env .git/config .aws/credentials wp-login.php .env.local; do from "$1" "/$p" >/dev/null || true; done; }
