@@ -36,9 +36,10 @@ const server = (name: string, mode: 'block' | 'watch', right: Right, port: numbe
   api.names = new Names(store, async () => engine.reload(), async () => ['203.0.113.222'])
   const line = (ip: string, path: string, status = 404, method = 'GET', size = 9) => ({ text: `${ip} - - [${stamp()}] "${method} ${path} HTTP/1.1" ${status} ${size} "-" "-"` })
   return { suspect: async (ip: string) => { api.publish(engine.take(nginx, [line(ip, '/.env'), line(ip, '/login', 200, 'POST'), line(ip, '/account', 200, 'GET', 900)], Date.now())); await engine.people.tidy(Date.now(), async () => undefined, () => false) },
-    api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [${stamp()}] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now())), close: () => { abuse.close(); api.blocker!.close(); api.close(); store.close() } }
+    api, text: writeInvite({ name, address: '127.0.0.1', port, key }), see: (ip: string, ...paths: string[]) => api.publish(engine.take(nginx, paths.map(p => ({ text: `${ip} - - [${stamp()}] "GET ${p} HTTP/1.1" 404 9 "-" "-"` })), Date.now(), 'nginx /var/log/nginx/access.log', 'x')), close: () => { abuse.close(); api.blocker!.close(); api.close(); store.close() } }
 }
-const one = server('web-1', 'block', 'write', PORT + 1), two = server('web-2', 'watch', 'read', PORT + 2)
+const one = server('web-1', 'block', 'write', PORT + 1), two = server('web-2', 'watch', 'read', PORT + 2), three = server('web-3', 'watch', 'write', PORT + 3)
+three.see('203.0.113.40', '/')
 const web = join(temp, 'web'); cpSync(join(import.meta.dir, '../dist/web/browser'), web, { recursive: true })
 const app = new App(new Vault(join(temp, 'servers.vault')), { port: PORT, web, dev: true })
 const browser = Bun.spawn([chrome, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(temp, 'chrome')}`, '--no-first-run', '--disable-background-networking', '--hide-scrollbars', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdout: 'ignore', stderr: 'ignore' })
@@ -107,6 +108,13 @@ try {
     await press('Changes'); await sees('allowed 203.0.113.0/24'); await js('history.back()'); await sees('Read access'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-2')).click()`); await sees('in 24 hours'); if (await js('document.querySelectorAll("main select").length')) throw new Error('a read key shows choices')
     await press('Modules'); await sees('Reads the logs of shop-nginx-1'); await sees('3 running'); await wide('Docker'); await picture('docker')
   })
+  await step('AbuseIPDB: one key for several servers, and what an older worker needs', async () => {
+    await press('Servers'); await press('Add a server'); await fill('#text', three.text); await press('Add'); await sees('web-3'); const to = (name: string) => js(`[...document.querySelectorAll('main a')].find(a => a.innerText.includes('${name}')).click()`)
+    await Bun.sleep(300); await press('Servers'); await to('web-3'); await sees('in 24 hours'); await press('Modules'); await sees('lazysec-worker nginx-log on'); await wide('Nginx log'); await picture('nginx-log')
+    await press('AbuseIPDB'); await sees('Also save it on'); await js(`[...document.querySelectorAll('fieldset label')].find(l => l.innerText.includes('web-1')).querySelector('input').click()`); await sees('for each of these 2 servers'); if (await js('document.body.innerText.includes("web-2")')) throw new Error('a read key cannot do this')
+    await fill('#abuse-key', KEY); await wide('One key'); await picture('one-key'); await press('Save'); await sees('saved on web-3, web-1'); await sees('of 500 requests')
+    const link = app.workers.get(app.workers.states().find(s => s.name === 'web-3')!.id) as any; link.set({ worker: '0.6.0', can: link.state.can.filter((c: string) => !/abuse/i.test(c)) }); await sees('needs worker 0.7 or newer. This server runs 0.6.0'); await picture('old-worker')
+  })
   await step('it also fits a large screen, and light colours', async () => { await size(1280, 800, false); await press('Live'); await sees('203.0.113.9'); await wide('Live'); await picture('live-wide'); await size(1280, 800, false, false); await press('Servers'); await sees('web-1'); await picture('servers-light') })
   await step('a reload keeps the session; locking ends it, and the password brings everything back', async () => {
     await cdp('Page.reload'); await sees('web-1'); await press('Lock'); await sees('Lock lazysec?'); await press('Lock', open); await sees('Unlock'); await fill('#password', 'not the password'); await press('Unlock'); await sees('not right'); await fill('#password', PASSWORD); await press('Unlock'); await sees('web-1')
@@ -124,5 +132,5 @@ try {
   })
   await step('nothing was refused by the content policy, and nothing crashed', async () => { const bad = problems.filter(p => !/status of (400|401|409)/.test(p)); if (bad.length) throw new Error(bad.join('\n')) })
   if (process.argv.includes('--stay')) { console.log(`http://localhost:${PORT} with the password "${PASSWORD}". Stop with Ctrl+C`); await new Promise(() => {}) }
-} finally { browser.kill(); await browser.exited; app.close(); one.close(); two.close(); void others.stop(true); rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
+} finally { browser.kill(); await browser.exited; app.close(); one.close(); two.close(); three.close(); void others.stop(true); rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
 process.exit(failed ? 1 : 0)

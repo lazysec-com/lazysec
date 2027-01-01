@@ -29,6 +29,9 @@ export class Engine {
   allowed: Net[] = []
   counters = new Map<string, Counter>()
   stats = { lines: 0, unknown: 0, recorded: 0 }
+  /** For each log file of Nginx: does it say which website was asked for? */
+  private named = new Map<string, boolean>()
+  get nginxLog() { const all = [...this.named.values()]; return !all.length ? '' : all.includes(true) ? 'on' : 'off' }
 
   /** Called after a visitor was blocked, or would have been. */
   decided: ((d: Decision & { address: string }) => void) | undefined
@@ -85,6 +88,7 @@ export class Engine {
         this.stats.lines++
         const found = readLine(module, line.text)
         if (!found) { this.stats.unknown++; continue }
+        if (found.kind.web && module.name === 'nginx' && source?.startsWith('nginx /')) this.named.set(source, !!found.fields.host)
         // A log cannot be from the future; a wrong time must not hide an event.
         const at = Math.min(found.at ?? line.at ?? now, now)
         const hit = module.rules.filter(r => r.events.has(found.kind.name) && this.action(r) !== 'off' && matches(r.where, r.unless, found.fields) && !(r.unlessBrowser && this.people.browses(found.ip, at)))

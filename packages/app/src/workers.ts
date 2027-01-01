@@ -96,7 +96,7 @@ class Link {
   private last: number | undefined
   constructor(readonly server: Server, private tell: (n: News) => void) {
     const { id, name, address, port } = server
-    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', docker: '', containers: 0, read: [], suspects: 0, since: Date.now() }
+    this.state = { id, name, address, port, state: 'connecting', text: '', worker: '', api: '', mode: '', right: '', can: [], blocked: 0, lines: 0, updates: '', docker: '', nginxLog: '', containers: 0, read: [], suspects: 0, since: Date.now() }
     void this.run()
   }
   close() { this.stop.abort() }
@@ -108,7 +108,7 @@ class Link {
   }
   async refresh() {
     const s = await ask(this.server, '/v1/status') as Record<string, any>
-    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), suspects: number(s?.suspects), lines: number(s?.lines), updates: text(s?.updates?.setting, 10), docker: text(s?.docker?.state, 10), containers: number(s?.docker?.containers), read: (Array.isArray(s?.sources) ? s.sources.slice(0, 1000) : []).filter((x: any) => x?.state === 'reading' && String(x?.name).startsWith('container ')).slice(0, 100).map((x: any) => text(x.name, 120).slice(10)) })
+    this.set({ mode: s?.mode === 'block' ? 'block' : 'watch', blocked: number(s?.blocked), suspects: number(s?.suspects), lines: number(s?.lines), updates: text(s?.updates?.setting, 10), docker: text(s?.docker?.state, 10), nginxLog: text(s?.nginx_log, 10), containers: number(s?.docker?.containers), read: (Array.isArray(s?.sources) ? s.sources.slice(0, 1000) : []).filter((x: any) => x?.state === 'reading' && String(x?.name).startsWith('container ')).slice(0, 100).map((x: any) => text(x.name, 120).slice(10)) })
   }
   private event(v: unknown) {
     const e = cleanEvent(v)

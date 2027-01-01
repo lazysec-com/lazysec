@@ -156,7 +156,7 @@ export class Api {
       case 'hello': return { worker: VERSION, api: `${API.major}.${API.minor}`, server: this.name, mode: engine.mode, can: (Object.entries(ROUTES) as [string, Route][]).filter(([, r]) => may(key.right, r.right)).map(([n]) => n), right: key.right satisfies Right } satisfies Hello
       case 'status': return {
         mode: engine.mode, firewall: { state: this.blocker?.firewall.state ?? 'off', text: this.blocker?.firewall.text ?? '' }, blocked: store.blocks(now).length, suspects: engine.people.list(ip => this.blocked(ip, now)).filter(s => s.level !== 'wrong' && !s.blocked).length, abuse: this.abuseState(), updates: { setting: this.updates?.setting ?? 'off', ...(this.updates?.state() as object | undefined) }, started: this.started, listening: this.listening(), viewers: this.viewers.size, memory: process.memoryUsage.rss(), ...engine.stats,
-        modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [], docker: { ...(this.sources?.docker ?? { state: 'missing', text: '' }), containers: this.sources?.containers.length ?? 0 },
+        nginx_log: engine.nginxLog, modules: engine.modules.map(m => m.name), sources: this.sources?.states() ?? [], docker: { ...(this.sources?.docker ?? { state: 'missing', text: '' }), containers: this.sources?.containers.length ?? 0 },
       }
       case 'events': return store.events({ ...given, ip: given.ip === undefined ? undefined : address(String(given.ip)) ?? '', limit: Number(given.limit ?? 100) })
       case 'decisions': return store.decisions()

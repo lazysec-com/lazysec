@@ -17,6 +17,7 @@ import { loadAll, toml } from './modules.ts'
 import type { Setting } from './release.ts'
 import { testModules } from './samples.ts'
 import { Api, ownAddresses, tailscaleAddress } from './server.ts'
+import { nginxLog } from './nginx-log.ts'
 import { addModule, askUpdate, dockerOff, dockerOn, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
@@ -41,8 +42,9 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker module add FOLDER            one of your own; it only watches until you change its rules
   lazysec-worker module remove NAME           one of your own
   lazysec-worker docker on|off                read the logs of Docker containers, or stop that
+  lazysec-worker nginx-log on|off             let Nginx also write which website was asked for, or undo that
   lazysec-worker sources                      which logs would be read
-  lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early]   from the unpacked download
+  lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early] [--nginx-log on|off]   from the unpacked download
   lazysec-worker test FOLDER                  check modules with their samples
   lazysec-worker version
 
@@ -68,8 +70,8 @@ function options(args: string[]) {
   const words: string[] = [], given = new Map<string, string>(), flags = new Set<string>()
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
-    if (['--config', '--data', '--modules', '--auto', '--blocking', '--updates'].includes(a)) {
-      const v = args[++i], allowed = a === '--blocking' ? ['on', 'off'] : ['--auto', '--updates'].includes(a) ? SETTINGS : undefined
+    if (['--config', '--data', '--modules', '--auto', '--blocking', '--updates', '--nginx-log'].includes(a)) {
+      const v = args[++i], allowed = ['--blocking', '--nginx-log'].includes(a) ? ['on', 'off'] : ['--auto', '--updates'].includes(a) ? SETTINGS : undefined
       if (!v) throw new Error(`${a} needs a value`)
       if (allowed && !allowed.includes(v)) throw new Error(`${a} can be ${allowed.join(', ')}`)
       given.set(a, v)
@@ -135,7 +137,7 @@ async function main(args: string[]): Promise<number> {
       clearInterval(timer); clearInterval(often); sources.close(); engine.people.save(); abuse.close(); blocker.close(); api.close(); store.close()
       return 0
     }
-    case 'install': return install({ yes: flags.has('--yes'), blocking: given.get('--blocking'), updates: given.get('--updates') })
+    case 'install': return install({ yes: flags.has('--yes'), blocking: given.get('--blocking'), updates: given.get('--updates'), nginx: given.get('--nginx-log') })
     case 'remove': return remove(flags.has('--yes'))
     case 'update': {
       const auto = given.get('--auto')
@@ -240,6 +242,10 @@ async function main(args: string[]): Promise<number> {
       if (second === 'add' && third) return addModule(third, folders.modules, folders.config)
       if (second === 'remove' && third) return removeModule(third, folders.config)
       throw new Error('Usage: lazysec-worker module on|off NAME, module add FOLDER, or module remove NAME')
+    }
+    case 'nginx-log': {
+      if (second !== 'on' && second !== 'off') throw new Error('Usage: lazysec-worker nginx-log on, or nginx-log off')
+      return nginxLog(second === 'on', flags.has('--yes'), loadAll(folders.modules))
     }
     case 'docker': {
       if (second === 'on') return dockerOn(flags.has('--yes'), loadAll(folders.modules))

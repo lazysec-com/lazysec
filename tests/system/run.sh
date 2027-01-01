@@ -1,9 +1,9 @@
 #!/bin/bash
-# The built worker in disposable containers: bash tests/system/run.sh [ubuntu:22.04 [inside blocking others updating modules docker]]
+# The built worker in disposable containers: bash tests/system/run.sh [ubuntu:22.04 [inside blocking others logger updating modules docker]]
 set -euo pipefail
-cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; shift || true; [ $# -gt 0 ] || set -- inside blocking others updating modules docker; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"; out="$PWD/dist/test-$$"
+cd "$(dirname "$0")/../.."; base=${1:-ubuntu:22.04}; shift || true; [ $# -gt 0 ] || set -- inside blocking others logger updating modules docker; tag="lazysec-test-${base//[:.]/-}"; name="$tag-$$"; out="$PWD/dist/test-$$"
 case "$(docker version --format '{{.Server.Arch}}')" in arm64) arch=arm64;; *) arch=x64;; esac
-trap 'docker rm -fv "$name-inside" "$name-blocking" "$name-others" "$name-updating" "$name-modules" "$name-docker" >/dev/null 2>&1 || true; rm -rf "${out:?}"' EXIT
+trap 'docker rm -fv "$name-inside" "$name-blocking" "$name-others" "$name-logger" "$name-updating" "$name-modules" "$name-docker" >/dev/null 2>&1 || true; rm -rf "${out:?}"' EXIT
 # Two versions with a key made for this test. They get updates from the container itself.
 mkdir -p "$out"; ssh-keygen -q -t ed25519 -N '' -C test -f "$out/key"; ssh-keygen -q -t ed25519 -N '' -C other -f "$out/other"
 echo "lazysec namespaces=\"lazysec-release,lazysec-modules\" $(cut -d' ' -f1,2 "$out/key.pub")" >"$out/signers"

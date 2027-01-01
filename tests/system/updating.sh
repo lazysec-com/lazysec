@@ -12,7 +12,7 @@ cat >/srv/answer.py <<'Y'
 import os, pty, sys, time, select
 pid, fd = pty.fork()
 if pid == 0: os.execvp('bash', ['bash', '-c', open('/srv/i').read()])
-out, answers = '', [('Install it?', 'y'), ('Block attackers', 'n'), ('Install updates', ''), ('A name for', 'my-laptop')]; end = time.time() + 60
+out, answers = '', [('Install it?', 'y'), ('Block attackers', 'n'), ('Install updates', ''), ('reload Nginx?', 'y'), ('A name for', 'my-laptop')]; end = time.time() + 60
 while time.time() < end:
     if select.select([fd], [], [], 1)[0]:
         try: d = os.read(fd, 9999).decode(errors='replace')
@@ -22,7 +22,7 @@ while time.time() < end:
     if answers and answers[0][0] in out: os.write(fd, (answers.pop(0)[1] + '\n').encode())
 print(out); sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) or len(answers))
 Y
-curl -fsS http://127.0.0.1:8099/install-worker.sh >/srv/i; python3 /srv/answer.py >/tmp/out; KEY=$(grep -o 'lzs_[A-Za-z0-9_-]*' /tmp/out); grep -q 'Key "my-laptop"' /tmp/out; grep -q 'only watches' /tmp/out
+curl -fsS http://127.0.0.1:8099/install-worker.sh >/srv/i; python3 /srv/answer.py >/tmp/out; KEY=$(grep -o 'lzs_[A-Za-z0-9_-]*' /tmp/out); grep -q 'Key "my-laptop"' /tmp/out; grep -q 'only watches' /tmp/out; grep -q 'access.log lazysec;' /etc/nginx/nginx.conf; nginx -t 2>/dev/null
 grep -q '^blocking = false' /etc/lazysec/config.toml; grep -q '^updates = "on"' /etc/lazysec/config.toml; runs "$HAVE"; systemctl is-enabled -q lazysec-worker lazysec-update.timer lazysec-update.path; not ls -d /usr/local/lib/lazysec/download-*
 ok "the install command asks its questions, and follows the answers"
 

@@ -6,7 +6,7 @@ import { HlmBadge } from '@spartan-ng/helm/badge'
 import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
-import { get, send, type Abuse, type Found, type Preview, type Score } from './api.ts'
+import { get, send, type Abuse, type Answer, type Found, type Preview, type Score } from './api.ts'
 import { Block } from './block.ts'
 import { say, Servers, Suspected } from './stores.ts'
 
@@ -134,10 +134,13 @@ export class PreviewList {
           @if (a.problem) { <p class="mt-2 text-destructive">Last problem: {{ a.problem }}</p> }
           @if (a.key) { <p class="mt-2">{{ a.used }} of {{ a.daily }} requests used today.</p> }
           @if (may()) {
-            <form class="mt-3 flex flex-wrap items-end gap-2" (submit)="$event.preventDefault(); save({ key: key.value.trim() }, 'The key works and is saved on this server.'); key.value = ''">
-              <div class="grid gap-1.5"><label hlmLabel for="abuse-key">{{ a.key ? 'Another key' : 'Your API key' }}</label><input hlmInput #key id="abuse-key" type="password" class="!w-64" autocomplete="off" required></div><button hlmBtn type="submit" [disabled]="busy()">{{ busy() ? 'Trying it…' : 'Save' }}</button>
+            <form class="mt-3 flex flex-wrap items-end gap-2" (submit)="$event.preventDefault(); saveKey(key.value.trim()); key.value = ''">
+              <div class="grid gap-1.5"><label hlmLabel for="abuse-key">{{ a.key ? 'Another key' : 'Your API key' }}</label><input hlmInput #key id="abuse-key" type="password" class="!w-64" autocomplete="off" required></div>
+              @if (others().length) { <fieldset class="grid w-full gap-1.5"><legend class="mb-1">Also save it on</legend>@for (o of others(); track o.id) { <label class="flex items-center gap-2"><input type="checkbox" class="size-5 !min-h-0" [checked]="also().has(o.id)" (change)="toggle(o.id)">{{ o.name }}</label> }</fieldset> }
+              @if (also().size) { <label class="grid w-full gap-1">Requests a day, for each of these {{ also().size + 1 }} servers<input hlmInput #each class="!w-28" type="number" min="1" max="100000" [value]="share()" required><span class="text-xs text-muted-foreground">A free account has 1,000 a day for all its servers together. It can also load the list of the worst addresses only 5 times a day, so on up to 5 servers. Use less if other programs have the same key.</span></label> }
+              <button hlmBtn type="submit" [disabled]="busy()">{{ busy() ? 'Trying it…' : 'Save' }}</button>
               @if (a.key) { <button hlmBtn type="button" variant="outline" [disabled]="busy()" (click)="save({ key: '' }, 'AbuseIPDB is off, and the key is removed from this server.')">Remove the key</button> }</form>
-            <p class="mt-2 text-xs text-muted-foreground">Make one at abuseipdb.com, under API. It stays on this server and is never shown again. Your servers may share one: then divide the requests a day between them.@if (!a.key) { Blocked attackers are then also reported, which is public. You can turn that off below.}</p>
+            <p class="mt-2 text-xs text-muted-foreground">Make one at abuseipdb.com, under API. It stays on this server and is never shown again. Your servers may share one.@if (!a.key) { Blocked attackers are then also reported, which is public. You can turn that off below.}</p>
           }
         </section>
         <section class="divide-y rounded-xl border bg-card">
@@ -157,7 +160,21 @@ export class PreviewList {
 export class AbuseTab {
   readonly server = input.required<string>(); readonly may = input(false); readonly blocks = input(false); readonly done = output<string>(); readonly failed = output<string>()
   protected facts = signal<Abuse | undefined>(undefined); protected busy = signal(false)
-  constructor() { effect(() => { this.server(); void this.load() }) }
+  private servers = inject(Servers); protected also = signal<ReadonlySet<string>>(new Set()); protected each = viewChild<ElementRef<HTMLInputElement>>('each')
+  protected others = computed(() => this.servers.list().filter(s => s.id !== this.server() && s.state === 'online' && s.can.includes('setAbuse')))
+  protected share = computed(() => Math.floor(1000 / (this.also().size + 1)))
+  constructor() { effect(() => { this.server(); this.also.set(new Set()); void this.load() }) }
+  protected toggle(id: string) { this.also.update(s => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n }) }
+  protected async saveKey(key: string) {
+    const more = [...this.also()], daily = Number(this.each()?.nativeElement.value)
+    if (!more.length) return this.save({ key }, 'The key works and is saved on this server.')
+    this.busy.set(true); this.failed.emit(''); this.done.emit('')
+    try {
+      const a = await send<Answer[]>('/api/abuse', { key, daily, servers: [this.server(), ...more] }), name = (x: Answer) => this.servers.names().get(x.server) ?? '', good = a.filter(x => x.ok), bad = a.filter(x => !x.ok)
+      if (good.length) this.done.emit(`The key works and is saved on ${good.map(name).join(', ')}.`)
+      if (bad.length) this.failed.emit(bad.map(x => `${name(x)}: ${x.text}`).join('. ')); else this.also.set(new Set())
+    } catch (e) { this.failed.emit(say(e)) } finally { await this.load(); this.busy.set(false) }
+  }
   private async load() { try { this.facts.set(await get<Abuse>(`/api/servers/${this.server()}/abuse`)) } catch (e) { this.failed.emit(say(e)) } }
   protected async save(body: unknown, text: string) { this.busy.set(true); this.failed.emit(''); this.done.emit(''); try { await send(`/api/servers/${this.server()}/abuse`, body); this.done.emit(text) } catch (e) { this.failed.emit(say(e)) } finally { await this.load(); this.busy.set(false) } }
 }

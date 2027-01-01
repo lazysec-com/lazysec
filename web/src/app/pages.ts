@@ -182,7 +182,7 @@ export class ServerList {
         <button hlmBtn variant="destructive" (click)="gone.showModal()">Remove</button>
       </header>
       <p class="mb-4 text-sm text-muted-foreground">{{ s.address }}:{{ s.port }} · {{ s.state === 'online' ? 'worker ' + s.worker + ' · updates: ' + s.updates : s.text || s.state }}</p>
-      <nav class="mb-4 flex gap-1 overflow-x-auto" aria-label="Parts">@for (t of tabs(); track t[0]) { <button hlmBtn [variant]="tab() === t[0] ? 'secondary' : 'ghost'" [attr.aria-pressed]="tab() === t[0]" (click)="tab.set(t[0])">{{ t[1] }}</button> }</nav>
+      <nav class="mb-4 flex gap-1 overflow-x-auto" aria-label="Parts">@for (t of tabs(); track t[0]) { <button hlmBtn [variant]="tab() === t[0] ? 'secondary' : 'ghost'" [attr.aria-pressed]="tab() === t[0]" #part (click)="tab.set(t[0]); part.scrollIntoView({ block: 'nearest', inline: 'nearest' })">{{ t[1] }}</button> }</nav>
       @if (note()) { <p role="status" class="mb-3 text-sm text-good">{{ note() }}</p> }
       @if (problem()) { <p role="alert" class="mb-3 text-sm text-destructive">{{ problem() }}</p> }
       @if (tab() === 'allowed' && can('allow')) {
@@ -195,7 +195,8 @@ export class ServerList {
       }
       @if (tab() === 'limits' && can('preview')) { <p class="mb-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground"><button hlmBtn variant="outline" (click)="trial().run('With the limits of now', [])">Show the last 7 days</button><span class="flex-1 basis-56">Who these limits would block. “Try” shows it for a changed limit, without saving it.</span></p> }
       @if (tab() === 'limits') { <app-preview class="mb-4 block empty:hidden" [server]="s.id" /> }
-      @if (tab() === 'abuse') { <app-abuse [server]="s.id" [may]="can('setAbuse')" [blocks]="s.mode === 'block'" (done)="note.set($event)" (failed)="problem.set($event)" /> }
+      @if (tab() === 'abuse' && !can('abuse')) { <div class="rounded-xl border bg-card px-4 py-3 text-sm"><p>{{ s.worker ? 'AbuseIPDB needs worker 0.7 or newer. This server runs ' + s.worker + '.' : 'This server is not connected now.' }}</p>@if (s.worker) { <p class="mt-1 text-muted-foreground">{{ can('update') ? 'Press “Update” above. If nothing newer is found, it is not released yet.' : 'On the server: sudo lazysec-worker update' }}</p> }</div> }
+      @if (tab() === 'abuse' && can('abuse')) { <app-abuse [server]="s.id" [may]="can('setAbuse')" [blocks]="s.mode === 'block'" (done)="note.set($event)" (failed)="problem.set($event)" /> }
       <ul class="divide-y rounded-xl border bg-card text-sm empty:hidden">
         @switch (tab()) {
           @case ('modules') { @for (m of modules(); track m.name) {
@@ -224,6 +225,7 @@ export class ServerList {
         }
       </ul>
       @if (tab() === 'modules' && loaded()) { <p class="mt-3 text-sm text-muted-foreground">{{ modules()[0]?.fixed ? 'This server chooses its modules in config.toml.' : 'A module knows one kind of log and its attacks. If a server gets something new, its module is suggested here, never turned on by itself.' }}</p>
+        @if (s.nginxLog === 'off') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p>The Nginx log does not say which website was asked for. With it, scanners that only know the server’s IP are found sooner.</p><p class="mt-1 text-muted-foreground">You can only turn this on there, because it changes the settings of Nginx. It shows what changes and asks first:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker nginx-log on</code></div> }
         @if (s.docker === 'off') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p>This server has Docker, but the logs of its containers are not read.</p><p class="mt-1 text-muted-foreground">You can only turn this on there, because it needs more rights:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker docker on</code></div> }
         @if (s.docker === 'on') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p class="flex items-center gap-2"><b class="font-medium">Docker</b><span hlmBadge variant="secondary">on</span></p>
           <p class="mt-0.5 break-words">{{ s.read.length ? 'Reads the logs of ' + s.read.join(', ') : 'Reads no container now' }}</p>
@@ -248,8 +250,8 @@ export class OneServer {
   protected MODULE: Record<string, string> = { suggested: 'suggested', missing: 'not found here', broken: 'has a mistake' }
   protected rules = signal<Rule[]>([]); protected limits = signal<Limit[]>([]); protected allowed = signal<Allowed[]>([]); protected changes = signal<Change[]>([])
   private ALL = [['modules', 'Modules'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
-  /** Older workers do not have all of them. */
-  protected tabs = computed(() => this.ALL.filter(t => !['modules', 'abuse'].includes(t[0]) || this.can(t[0])))
+  /** Workers before 0.5 have no list of modules. AbuseIPDB is always shown, with what is missing for it. */
+  protected tabs = computed(() => this.ALL.filter(t => t[0] !== 'modules' || this.can('modules')))
   protected ACTIONS = [['block', 'Block'], ['watch', 'Only watch'], ['off', 'Off']] as const
   protected LEVEL = LEVEL; protected val = value
   protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })

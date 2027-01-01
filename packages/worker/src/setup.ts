@@ -9,22 +9,18 @@ import { Catalog } from './catalog.ts'
 import UNIT from '../../../install/lazysec-docker.service' with { type: 'text' }
 import { DOCKER, fits, HELPER, listContainers } from './docker.ts'
 import { loadAll, loadModule, toml, type Module } from './modules.ts'
+import { couldLog, nginxLog } from './nginx-log.ts'
 import { decide, fetchPackage, MODULES, newer, newest, NotThere, type Release, type Setting, type State } from './release.ts'
 import { testModules } from './samples.ts'
 import { tailscaleAddress } from './server.ts'
 import { findFiles } from './sources.ts'
 import { Store } from './store.ts'
+import { must, needRoot, run, yes } from './system.ts'
 
 const LIB = '/usr/local/lib/lazysec', BIN = '/usr/local/bin/lazysec-worker', SYSTEMD = '/etc/systemd/system', ETC = '/etc/lazysec', CONFIG = `${ETC}/config.toml`
 export const DATA = '/var/lib/lazysec', UPDATES = '/var/lib/lazysec-update', REQUEST = `${DATA}/update-requested`, ASKED = `${UPDATES}/asked`
 const UNITS = ['lazysec-worker.service', 'lazysec-update.service', 'lazysec-update.timer', 'lazysec-update.path'], STARTED = UNITS.filter(u => u !== 'lazysec-update.service')
 
-function run(...command: string[]): { ok: boolean; text: string } {
-  const p = Bun.spawnSync(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C' } })
-  return { ok: p.exitCode === 0, text: (p.stdout.toString() + p.stderr.toString()).trim() }
-}
-function must(...command: string[]) { const r = run(...command); if (!r.ok) throw new Error(`${command.slice(0, 3).join(' ')}: ${r.text.split('\n')[0]?.slice(0, 200)}`); return r.text }
-function needRoot() { if (process.getuid?.() !== 0) throw new Error('Run this with sudo') }
 const replaceLink = (to: string, link: string) => { rmSync(`${link}.new`, { force: true }); symlinkSync(to, `${link}.new`); renameSync(`${link}.new`, link) }
 /** All settings are optional, and so is the file. */
 const settings = () => existsSync(CONFIG) ? toml(CONFIG) : {}
@@ -96,15 +92,7 @@ export function setSetting(name: string, value: string) {
   renameSync(`${CONFIG}.new`, CONFIG)
 }
 
-export type Answers = { yes: boolean; blocking: string | undefined; updates: string | undefined }
-function yes(question: string, normal = true): boolean {
-  for (;;) {
-    const a = (prompt(`${question} ${normal ? '[Y/n]' : '[y/N]'}`) ?? '').trim().toLowerCase()
-    if (a === '') return normal
-    if (['y', 'yes'].includes(a)) return true
-    if (['n', 'no'].includes(a)) return false
-  }
-}
+export type Answers = { yes: boolean; blocking: string | undefined; updates: string | undefined; nginx: string | undefined }
 
 export async function install(given: Answers): Promise<number> {
   needRoot()
@@ -144,6 +132,11 @@ export async function install(given: Answers): Promise<number> {
 
   refreshDocker()
   console.log(`\nIt runs, and ${settings().blocking === true ? 'blocks attackers' : 'only watches'}.`)
+  // Files that are not lazysec's are only changed after a clear yes.
+  if (given.nginx === 'on' || (ask && !again && given.nginx === undefined && couldLog(modules))) try {
+    console.log('\nOne more thing, which you can also do later with: sudo lazysec-worker nginx-log on')
+    nginxLog(true, given.nginx === 'on', modules)
+  } catch (e) { console.error((e as Error).message) }
   if (!readKeys(join(ETC, 'keys.json')).length) {
     let name = 'laptop'
     if (ask) for (;;) { name = (prompt('A name for the first API key, such as the computer that will use it:', 'laptop') ?? '').trim(); if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(name)) break }
@@ -158,6 +151,7 @@ export async function install(given: Answers): Promise<number> {
 export function remove(sure: boolean): number {
   needRoot()
   if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to remove it without a question'); if (!yes('Remove lazysec-worker with its settings, keys, history and blocks?', false)) return 1 }
+  try { if (run('grep', '-rqsF', 'lazysec-worker nginx-log on', '/etc/nginx').ok) nginxLog(false, true, []) } catch (e) { console.error(`The Nginx log stays as it is: ${(e as Error).message}`) }
   run('systemctl', 'disable', '--now', 'lazysec-docker.service'); run('systemctl', 'disable', '--now', ...STARTED); run('systemctl', 'stop', 'lazysec-update.service')
   run('nft', 'delete', 'table', 'inet', 'lazysec')
   for (const f of [BIN, LIB, ETC, DATA, UPDATES, '/usr/local/share/lazysec', ...UNITS.map(u => join(SYSTEMD, u)), HELPING]) rmSync(f, { recursive: true, force: true })

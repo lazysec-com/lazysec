@@ -31,7 +31,7 @@ const SAFE = {
 const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, IDS: Schema = { type: 'array', items: { type: 'string', pattern: '^[0-9a-f]{12}$' } }
 const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
 const COUNT = { type: 'integer', minimum: 1, maximum: 10000 } as const, HOURS = { type: 'integer', minimum: 1, maximum: 720 } as const, PERCENT = { type: 'integer', minimum: 1, maximum: 100 } as const
-const ABUSE: Schema = { type: 'object', properties: { key: { type: 'string', pattern: '^([A-Za-z0-9]{20,200})?$' }, report: { type: 'boolean' }, list: { type: 'boolean' }, daily: { type: 'integer', minimum: 1, maximum: 100000 }, attack: PERCENT, other: PERCENT } }
+const ABUSE = { type: 'object', properties: { key: { type: 'string', pattern: '^([A-Za-z0-9]{20,200})?$' }, report: { type: 'boolean' }, list: { type: 'boolean' }, daily: { type: 'integer', minimum: 1, maximum: 100000 }, attack: PERCENT, other: PERCENT } } as const
 const PASSWORD: Schema = { type: 'object', required: ['password'], properties: { password: { type: 'string', maxLength: 500 } } }
 
 export type Options = { port: number; web: string; dev?: boolean; bind?: string; name?: string; cert?: string; key?: string }
@@ -205,6 +205,11 @@ export class App {
       case 'POST /api/block': {
         const b = await body({ type: 'object', required: ['ip', 'servers', 'hours'], properties: { ip: IP, servers: IDS, hours: { type: 'integer', minimum: 1, maximum: 8760 }, reason: { type: 'string', maxLength: 200 } } })
         return Response.json(await this.workers.each(this.some(b.servers), s => ask(s, '/v1/blocks', { method: 'POST', body: { ip: b.ip.split('/')[0], hours: b.hours, reason: b.reason ?? '' } })))
+      }
+      // One key for several servers. It goes straight to them: this program does not keep it.
+      case 'POST /api/abuse': {
+        const b = await body({ ...ABUSE, required: ['servers', 'key', 'daily'], properties: { ...ABUSE.properties, servers: IDS } })
+        return Response.json(await this.workers.each(this.some(b.servers), s => ask(s, '/v1/abuse', { method: 'PATCH', body: { key: b.key, daily: b.daily } })))
       }
       case 'POST /api/unblock': {
         const b = await body({ type: 'object', required: ['ip', 'servers'], properties: { ip: IP, servers: IDS } })

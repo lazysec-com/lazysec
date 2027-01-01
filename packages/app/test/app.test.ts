@@ -144,6 +144,8 @@ describe('three levels', () => {
     expect(await json(call('/api/lookup', { ip: '192.0.2.150' }))).toMatchObject([{ server: id, found: { ip: '192.0.2.150', state: 'blocked' } }]); expect((await call('/api/lookup', { ip: '../v1/status' })).status).toBe(400)
     for (const p of ['/api/suspects', '/api/ranges']) expect(await json(call(p))).toEqual([{ server: id, text: '', list: [] }])
     expect(await json(call(`/api/servers/${id}/preview`, {}))).toMatchObject({ added: 0, gone: 0 }); expect((await call(`/api/servers/${id}/abuse`, { key: 'no key' })).status).toBe(400)
+    expect((await call('/api/abuse', { key: 'no key', daily: 5, servers: [id] })).status).toBe(400); expect((await call('/api/abuse', { key: 'a1'.repeat(40), servers: [id] })).status).toBe(400)
+    expect(await json(call('/api/abuse', { key: 'a1'.repeat(40), daily: 5, servers: [id] }))).toMatchObject([{ server: id, ok: false, text: expect.stringContaining('may only') }])
   })
   test('read: only looks', async () => {
     await swap(read); expect((await json(call('/api/unblock', { ip: '203.0.113.9', servers: [id()] })))[0].text).toContain('may only read'); expect((await json(call('/api/decisions')))[0].text).toBe('')

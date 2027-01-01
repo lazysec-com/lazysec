@@ -4,7 +4,7 @@ export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 export * from './ip.ts'
 
-export const API = { major: 1, minor: 6 } as const
+export const API = { major: 1, minor: 7 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'

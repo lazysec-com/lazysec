@@ -23,7 +23,7 @@ On Ubuntu 22.04 or newer, or Debian 12 or newer:
 sudo /bin/bash -c "$(curl -fsSL https://github.com/lazysec-com/lazysec/releases/latest/download/install-worker.sh)"
 ```
 
-It checks the signature, shows which logs it found and what it will add, and asks before it changes anything. At the end it shows your first API key, and if the server is on Tailscale also the text with address and key that the interface asks for. For scripts: add ` -- --yes`, and if you want `--blocking off` or `--updates off`.
+It checks the signature, shows which logs it found and what it will add, and asks before it changes anything. At the end it shows your first API key, and if the server is on Tailscale also the text with address and key that the interface asks for. For scripts: add ` -- --yes`, and if you want `--blocking off`, `--updates off` or `--nginx-log on`.
 
 `sudo lazysec-worker remove` removes everything again.
 
@@ -92,13 +92,25 @@ Each rule counts towards one or more limits, which you can change in the interfa
 | Password guesses over SSH | See the Limits tab; 40 in a day for slow ones |
 | Several addresses of one network (`/24`, or IPv6 `/48`) that reach a limit together | All that attacked. For a day, each other address there that attacks is blocked at once |
 
-To count requests by the server's IP, Nginx must write the name that was asked for into its log. Without it everything else works. In `nginx.conf`, in `http`, use this format in your `access_log` lines:
-
-```
-log_format lazysec '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" host="$host"';
-```
+Requests by the server's IP are only recognised if the Nginx log says which website was asked for, see below.
 
 **Suspects** attacked a website and then got normal answers from it, for example they sent a form or opened several pages. Nobody is blocked for that alone: check them in the interface.
+
+### Nginx logs
+
+Nginx's usual log does not say which website was asked for. The installation offers to add it, or later:
+
+```
+sudo lazysec-worker nginx-log on                  # shows what changes and asks; "off" undoes it
+```
+
+Your access logs then also get the port, the time a request took, and which program behind Nginx answered with which status. These stand at the end of each line, so most programs that read the usual format go on working. Nginx checks the new settings first; if it refuses them, everything stays as it was. The files as they were are kept in `/var/lib/lazysec-update/nginx-before`.
+
+A log with a format of its own, and Nginx in a container, are not changed. Add this yourself, directly after `"$http_user_agent"` or `"$http_x_forwarded_for"`:
+
+```
+host="$host" port=$server_port time=$request_time upstream="$upstream_addr" upstream_status="$upstream_status" id=$request_id
+```
 
 ### Blocking
 
