@@ -8,7 +8,7 @@ import { addKey, Keys, removeKey } from '../../worker/src/keys.ts'
 import { loadAll } from '../../worker/src/modules.ts'
 import { Api } from '../../worker/src/server.ts'
 import { Store } from '../../worker/src/store.ts'
-import { App, tailscaleAddress } from '../src/server.ts'
+import { App, bindProblem, tailscaleAddress } from '../src/server.ts'
 import { Vault } from '../src/vault.ts'
 import { cleanEvent } from '../src/workers.ts'
 
@@ -68,6 +68,13 @@ describe('other websites and programs', () => {
     const r = await call('/'); expect(await r.text()).toContain('page'); expect(r.headers.get('content-security-policy')).toContain("default-src 'none'")
     expect(await (await call('/servers')).text()).toContain('page')
     for (const p of ['/..%2fsecret.js', '/%2e%2e/secret.js', '/..%2f..%2fsecret.js', '/x.js']) expect((await call(p)).status, p).toBe(404)
+  })
+  test('it never listens on a public address, and on a home network only with HTTPS', () => {
+    for (const a of ['127.0.0.1', 'tailscale', '100.64.0.5', '100.127.9.9']) expect(bindProblem(a, false), a).toBeUndefined()
+    for (const a of ['0.0.0.0', '::', '203.0.113.5', '100.63.0.1', '172.32.0.1', '169.254.1.1', '192.0.2.1']) for (const https of [true, false]) expect(bindProblem(a, https), a).toBeString()
+    for (const a of ['192.168.1.5', '10.0.0.5', '172.16.0.5']) { expect(bindProblem(a, false), a).toContain('password'); expect(bindProblem(a, true), a).toBeUndefined() }
+    for (const a of ['', 'localhost', 'example.com', '1.2.3', '010.0.0.1', '10.0.0.256']) expect(bindProblem(a, true), a).toBeString()
+    expect(() => new App(new Vault(join(temp, 'none')), { port: PORT + 3, web, bind: '0.0.0.0' })).toThrow('internet')
   })
   test('only the Tailscale address is used for the phone', () => {
     const a = (address: string) => [{ address, family: 'IPv4' }] as any

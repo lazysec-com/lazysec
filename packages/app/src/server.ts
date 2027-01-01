@@ -13,6 +13,15 @@ export function tailscaleAddress(all = networkInterfaces()): string | undefined 
   for (const [name, list] of Object.entries(all)) if (/^(tailscale|utun)[0-9]*$/.test(name)) for (const a of list ?? []) if (a.family === 'IPv4' && isTailscale(a.address)) return a.address
 }
 
+/** Why lazysec does not listen on an address, or undefined. It always listens on 127.0.0.1 too. */
+export function bindProblem(address: string, https: boolean): string | undefined {
+  if (address === 'tailscale' || address === '127.0.0.1' || isTailscale(address)) return
+  const p = /^\d{1,3}(\.\d{1,3}){3}$/.test(address) ? address.split('.').map(Number) : [], [a, b] = p as [number, number]
+  if (p.length !== 4 || p.some((n, i) => n > 255 || String(n) !== address.split('.')[i])) return '--bind must be an address of this computer, such as 100.64.0.1, or the word tailscale'
+  if (!(a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168))) return `${address} could be reached from the internet, so lazysec does not listen there`
+  if (!https) return `On ${address} others in the same network could read your password. Use your Tailscale address, or add --name, --cert and --key`
+}
+
 const SESSION = 12 * 3600_000, TOKEN = /^Bearer ([A-Za-z0-9_-]{43})$/
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' }
 const SAFE = {
@@ -23,7 +32,7 @@ const IP = { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/64)?$' } as const, 
 const NAME_OF = { type: 'string', pattern: '^[a-z0-9-]{1,60}$' } as const
 const PASSWORD: Schema = { type: 'object', required: ['password'], properties: { password: { type: 'string', maxLength: 500 } } }
 
-export type Options = { port: number; web: string; name?: string; cert?: string; key?: string }
+export type Options = { port: number; web: string; bind?: string; name?: string; cert?: string; key?: string }
 export class App {
   private servers: ReturnType<typeof Bun.serve>[] = []
   private sessions = new Map<string, { used: number; streams: Set<() => void> }>()
@@ -33,21 +42,26 @@ export class App {
   private timer: ReturnType<typeof setInterval>
   readonly workers = new Workers()
   readonly addresses: string[] = []
+  private far = false
+  private told = false
   private remote: { address: string; stamp: string } | undefined
 
   constructor(private vault: Vault, private o: Options) {
+    const early = o.bind && bindProblem(o.bind, !!o.name)
+    if (early) throw new Error(early)
     this.servers.push(Bun.serve({ ...this.common(true), hostname: '127.0.0.1', port: o.port }))
     this.addresses.push(`http://localhost:${o.port}`)
-    if (o.name) { this.place(); this.addresses.push(`https://${o.name}:${o.port}`) }
+    this.far = !!o.name || (!!o.bind && o.bind !== '127.0.0.1')
+    if (this.far) { this.place(); if (o.name) this.addresses.push(`https://${o.name}:${o.port}`); else if (this.remote) this.addresses.push(`http://${this.remote.address}:${o.port}`) }
     this.timer = setInterval(() => {
       const now = Date.now()
       for (const [t, s] of this.sessions) if (!s.streams.size && s.used < now - SESSION) this.sessions.delete(t)
       for (const [ip, w] of this.wrong) if (w.since < now - 60000) this.wrong.delete(ip)
-      if (o.name) try { this.place() } catch (e) { console.error((e as Error).message) }
+      if (this.far) try { this.place() } catch (e) { console.error((e as Error).message) }
     }, 10000)
   }
-  private common(here: boolean) {
-    const o = this.o, names = here ? [`localhost:${o.port}`, `127.0.0.1:${o.port}`] : [`${o.name}:${o.port}`]
+  private common(here: boolean, address = '') {
+    const o = this.o, names = here ? [`localhost:${o.port}`, `127.0.0.1:${o.port}`] : [`${o.name ?? address}:${o.port}`], scheme = here || !o.name ? 'http://' : 'https://'
     return {
       idleTimeout: 0, maxRequestBodySize: 16384, development: false as const,
       fetch: async (request: Request, server: { requestIP(r: Request): { address: string } | null }) => {
@@ -56,8 +70,11 @@ export class App {
           // The names are fixed, so a website cannot point its own name here and read the answers.
           if (!names.includes(request.headers.get('host') ?? '')) throw new Problem(421, 'Unknown address')
           const origin = request.headers.get('origin')
-          if (origin !== null && !names.includes(origin.replace(here ? 'http://' : 'https://', ''))) throw new Problem(403, 'Other websites cannot use this')
-          r = await this.answer(request, here, server.requestIP(request)?.address ?? '')
+          if (origin !== null && !(origin.startsWith(scheme) && names.includes(origin.slice(scheme.length)))) throw new Problem(403, 'Other websites cannot use this')
+          const peer = server.requestIP(request)?.address ?? ''
+          // Some systems let their local network reach the Tailscale address. That way nothing is encrypted.
+          if (isTailscale(address) && !isTailscale(peer) && peer !== '127.0.0.1') throw new Problem(403, 'Only through Tailscale')
+          r = await this.answer(request, here, peer)
         } catch (e) {
           if (!(e instanceof Problem)) console.error('Problem:', e)
           r = Response.json({ error: e instanceof Problem ? e.message : 'Something went wrong in lazysec; see its window' }, { status: e instanceof Problem ? e.status : 500 })
@@ -68,16 +85,16 @@ export class App {
       },
     }
   }
-  /** HTTPS on the Tailscale address, for the phone. Again when that address or the certificate changes. */
+  /** The address for other devices, with HTTPS if there is a certificate. Again when the address or the certificate changes. */
   private place() {
-    const { name, cert, key, port } = this.o, address = tailscaleAddress()
-    if (!cert || !key) throw new Error('A name needs --cert and --key')
-    if (!address) { if (!this.remote) console.error(`Tailscale is off, so https://${name} does not work yet`); return }
-    const stamp = `${statSync(cert).mtimeMs} ${statSync(key).mtimeMs}`
+    const { bind = 'tailscale', name, cert, key, port } = this.o, address = bind === 'tailscale' || bind === '127.0.0.1' ? tailscaleAddress() : bind
+    if (name && (!cert || !key)) throw new Error('A name needs --cert and --key')
+    if (!address) { if (!this.remote && !this.told) { this.told = true; console.error('Tailscale is off, so other devices cannot open lazysec yet') } return }
+    const stamp = cert && key ? `${statSync(cert).mtimeMs} ${statSync(key).mtimeMs}` : ''
     if (this.remote?.address === address && this.remote.stamp === stamp) return
-    const tls = { cert: readFileSync(cert), key: readFileSync(key) }
+    const tls = cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined
     if (this.servers.length > 1) void this.servers.pop()!.stop(true)
-    this.servers.push(Bun.serve({ ...this.common(false), hostname: address, port, tls }))
+    this.servers.push(Bun.serve({ ...this.common(false, address), hostname: address, port, ...(tls ? { tls } : {}) }))
     this.remote = { address, stamp }
   }
 

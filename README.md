@@ -110,12 +110,20 @@ sudo lazysec-worker key add mac --block    # or --read, or --write for full acce
 | `--block` | Also block and unblock |
 | `--write` | Also change rules, limits and allowed addresses, and start an update |
 
-To use it on your phone, over Tailscale only, you need a name that points to the Tailscale address of this computer, and a certificate for it:
+To open it from your other devices over Tailscale, which already encrypts:
+
+```
+./start.sh --bind tailscale          # or your Tailscale address; then open http://100.64.0.1:9120
+```
+
+Public addresses are refused. Choose the first password on the computer itself.
+
+To install it on a phone like an app, you also need a name that points to the Tailscale address of this computer, and a certificate for it:
 
 ```
 ./start.sh --name lazysec.example.com --cert fullchain.pem --key privkey.pem
 ```
 
-Then open `https://lazysec.example.com:9120` on the phone, and choose "Add to Home Screen". Choose the first password on the computer itself.
+Then open `https://lazysec.example.com:9120` on the phone, and choose "Add to Home Screen".
 
 Apache 2.0. The components in `web/libs/ui` come from spartan-ng (MIT). Please report security problems privately, not in an issue.
