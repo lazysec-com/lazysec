@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import type { Action, Allowed, AllowedName, Amount, Change, Decision, Event, Exception, Range } from '@lazysec/api'
 
 export const MOST_EVENTS = 1_000_000
-type Kind = 'rule' | 'limit' | 'module' | 'abuse' | 'site' | 'nginx'
+type Kind = 'rule' | 'limit' | 'module' | 'abuse' | 'site' | 'nginx' | 'port'
 type Row = { id: number; at: number; module: string; event: string; ip: string; rules: string; text: string; fields: string }
 const event = (r: Row): Event & { id: number } => ({ ...r, rules: JSON.parse(r.rules), fields: JSON.parse(r.fields) })
 

@@ -86,8 +86,38 @@ ip link add tailscale0 type dummy; ip addr add 100.64.77.5/24 dev tailscale0; ip
 not ip netns exec out curl -s -m 2 -H "Authorization: Bearer $KEY" http://100.64.77.5:9119/v1/hello
 ok "the firewall keeps others away from the API"
 
-api /v1/blocks -d '{"ip":"198.51.100.5"}' | grep -q '"ok":true'; : >/etc/lazysec/config.toml; systemctl restart lazysec-worker; sleep 1.5; not nft list table inet lazysec; [ "$(api /v1/blocks)" = '[]' ]
+# Private ports: 7001 is an IPv4 and IPv6 service, 8080 a container.
+nft 'add table ip fakedocker; add chain ip fakedocker pre { type nat hook prerouting priority -100; }; add rule ip fakedocker pre ip daddr 203.0.113.1 tcp dport 8080 dnat to 172.30.9.2:80'; [ "$(from 203.0.113.10 / 203.0.113.1:8080)" = app ]
+cat >/etc/systemd/system/demo.service <<'U'
+[Service]
+ExecStart=/usr/bin/python3 -c "import socket,threading as t;s=socket.create_server(('::',7001),family=socket.AF_INET6,dualstack_ipv6=True);u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.bind(('0.0.0.0',7001));t.Thread(target=lambda:[u.sendto(b'udp',u.recvfrom(9)[1]) for _ in iter(int,1)],daemon=True).start();[(c:=s.accept()[0],c.sendall(b'demo'),c.close()) for _ in iter(int,1)]"
+U
+systemctl daemon-reload; systemctl start demo; sleep .5
+tcp() { ip netns exec out python3 -c "import socket,sys;s=socket.create_connection((sys.argv[2],int(sys.argv[3])),1.5,(sys.argv[1],0));sys.exit(s.recv(4)!=b'demo')" "$@" 2>/dev/null; }
+udp() { ip netns exec out python3 -c "import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(1.5);s.bind((sys.argv[1],0));s.sendto(b'x',(sys.argv[2],int(sys.argv[3])));sys.exit(s.recv(9)!=b'udp')" "$@" 2>/dev/null; }
+port() { api /v1/ports -X PATCH -d "{\"port\":$1,\"private\":$2}"; }; shut() { nft list set inet lazysec_ports closed 2>/dev/null | tr -d '\n' | grep -q "[ {,]$1[ ,}]"; }
+tcp 203.0.113.10 203.0.113.1 7001; udp 203.0.113.10 203.0.113.1 7001; tcp 2001:db8:66::9 2001:db8:5::1 7001
+api /v1/ports >/tmp/ports; grep -q '"links":\[[^]]*"v0"' /tmp/ports; grep -q '{"port":7001,"protocols":\["tcp","udp"\],"service":"demo"' /tmp/ports; grep -q '{"port":80,[^}]*"service":"nginx","what":"","fixed":"Websites' /tmp/ports; lazysec-worker ports | grep -Eq '^ +7001 +tcp\+udp +public +demo'
+for p in 80 443 68 546 41641; do port $p true | grep -q 'must stay open'; done; not nft list table inet lazysec_ports
+port 7001 true | grep -q '"ok":true'; port 8080 true | grep -q '"ok":true'
+for a in 203.0.113.10 203.0.113.50 203.0.113.9; do not tcp $a 203.0.113.1 7001; not udp $a 203.0.113.1 7001; done; not tcp 2001:db8:66::9 2001:db8:5::1 7001; not from 203.0.113.10 / 203.0.113.1:8080; [ "$(from 203.0.113.10 /)" = hi ]; login 203.0.113.51 right-password deploy
+python3 -c "import socket; assert socket.create_connection(('203.0.113.1',7001),2).recv(4)==b'demo'"; [ "$(curl -s -m 2 http://172.30.9.2/)" = app ]; ip netns exec app python3 -c "import socket; assert socket.create_connection(('172.30.9.1',7001),2).recv(4)==b'demo'"
+ok "a private port is closed for strangers, also those that are never blocked, over IPv4, IPv6 and UDP, and for containers; the server itself and its inner networks still reach it"
+
+nft list set inet lazysec_ports closed | grep -q '7001 timeout'; lazysec-worker allow 203.0.113.10 desk --private >/dev/null; sleep 1.5; tcp 203.0.113.10 203.0.113.1 7001; udp 203.0.113.10 203.0.113.1 7001; [ "$(from 203.0.113.10 / 203.0.113.1:8080)" = app ]; not tcp 203.0.113.50 203.0.113.1 7001
+lazysec-worker allow 2001:db8:66::9 six --private >/dev/null; sleep 1.5; tcp 2001:db8:66::9 2001:db8:5::1 7001; not tcp 2001:db8:5::2 2001:db8:5::1 7001
+nft 'add element inet lazysec_ports closed { 7009 }'; for _ in $(seq 40); do if not shut 7009 >/dev/null; then break; fi; sleep .5; done; not shut 7009; lazysec-worker ports public 8080 | grep -q 'no longer closes'; sleep 1; [ "$(from 203.0.113.50 / 203.0.113.1:8080)" = app ]
+lazysec-worker ports | grep -q '7001.*on trial'; lazysec-worker ports confirm | grep -q 'Kept private: 7001'; sleep 1.5; nft list set inet lazysec_ports closed | grep -q 7001; not grep -q timeout <(nft list set inet lazysec_ports closed | grep elements); not tcp 203.0.113.50 203.0.113.1 7001
+ok "addresses with the mark get in; on trial until it is confirmed; changes by others are undone"
+
+systemctl stop lazysec-worker; not tcp 203.0.113.50 203.0.113.1 7001; nft flush ruleset; tcp 203.0.113.50 203.0.113.1 7001; systemctl start lazysec-worker; sleep 1.5; not tcp 203.0.113.50 203.0.113.1 7001; nft flush ruleset; for _ in $(seq 40); do if shut 7001; then break; fi; sleep .5; done; not tcp 203.0.113.50 203.0.113.1 7001
+lazysec-worker ports private 7002 >/dev/null; sleep 1.5; shut 7002; systemctl stop lazysec-worker; nft 'delete element inet lazysec_ports closed { 7002 }; add element inet lazysec_ports closed { 7002 timeout 2s }'; sleep 3; not shut 7002; shut 7001
+lazysec-worker ports public 7001 >/dev/null; tcp 203.0.113.50 203.0.113.1 7001; systemctl start lazysec-worker; sleep 1.5; tcp 203.0.113.50 203.0.113.1 7001; lazysec-worker ports public 7002 >/dev/null; sleep 1.5; not nft list table inet lazysec_ports
+ok "they come back after a restart; the firewall itself ends a trial, and a port can be opened on the server, both while the worker is stopped"
+lazysec-worker ports private 7001 >/dev/null; lazysec-worker ports confirm >/dev/null; sleep 1.5; shut 7001
+
+api /v1/blocks -d '{"ip":"198.51.100.5"}' | grep -q '"ok":true'; : >/etc/lazysec/config.toml; systemctl restart lazysec-worker; sleep 1.5; not nft list table inet lazysec; [ "$(api /v1/blocks)" = '[]' ]; not tcp 203.0.113.50 203.0.113.1 7001
 echo 'blocking = true' >/etc/lazysec/config.toml; systemctl restart lazysec-worker; sleep 1.5; nft list table inet lazysec >/dev/null
 nft "add table ip fakedocker; add chain ip fakedocker pre { type nat hook prerouting priority -100; }; add rule ip fakedocker pre ip daddr 203.0.113.1 tcp dport 8080 dnat to 172.30.9.2:80"
-lazysec-worker remove --yes | grep -q removed; not nft list table inet lazysec; [ "$(nft list table ip fakedocker)" = "$others" ]
+lazysec-worker remove --yes >/tmp/removed; grep -q 'open to everybody again' /tmp/removed; grep -q 'is removed' /tmp/removed; not nft list table inet lazysec; not nft list table inet lazysec_ports; tcp 203.0.113.50 203.0.113.1 7001; [ "$(nft list table ip fakedocker)" = "$others" ]
 ok "turning blocking off, or removing lazysec, takes its rules away and no others"

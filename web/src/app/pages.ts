@@ -10,6 +10,7 @@ import { get, send, type AddonInfo, type Allowed, type AllowedName, type Change,
 import { Block } from './block.ts'
 import { AbuseTab, PreviewList } from './more.ts'
 import { FOREVER, Sort, sorted, type Columns, type Order } from './parts.ts'
+import { PortsTab } from './ports.ts'
 import { Websites } from './websites.ts'
 import { Blocks, Events, Meanings, Ranges, say, Servers } from './stores.ts'
 
@@ -132,7 +133,7 @@ export class ServerList {
 }
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, AbuseTab, PreviewList, Sort, Websites],
+  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, AbuseTab, PortsTab, PreviewList, Sort, Websites],
   template: `
     @if (server(); as s) {
       <header class="mb-4 flex flex-wrap items-center gap-2">
@@ -157,6 +158,7 @@ export class ServerList {
       @if (tab() === 'abuse' && !can('abuse')) { <div class="rounded-xl border bg-card px-4 py-3 text-sm"><p>{{ s.worker ? 'AbuseIPDB needs worker 0.7 or newer. This server runs ' + s.worker + '.' : 'This server is not connected now.' }}</p>@if (s.worker) { <p class="mt-1 text-muted-foreground">{{ can('update') ? 'Press “Update” above. If nothing newer is found, it is not released yet.' : 'On the server: sudo lazysec-worker update' }}</p> }</div> }
       @if (tab() === 'abuse' && can('abuse')) { <app-abuse [server]="s.id" [may]="can('setAbuse')" [blocks]="s.mode === 'block'" (done)="note.set($event)" (failed)="problem.set($event)" /> }
       @if (tab() === 'websites') { <app-websites [server]="s.id" [may]="can('site')" (done)="note.set($event)" (failed)="problem.set($event)" /> }
+      @if (tab() === 'ports') { <app-ports [server]="s.id" [may]="can('setPort')" (done)="note.set($event)" (failed)="problem.set($event)" /> }
       @if (tab() === 'rules' && rules().length) { <app-sort [columns]="RULES" [(order)]="order" /> }
       <ul class="divide-y rounded-xl border bg-card text-sm empty:hidden">
         @switch (tab()) {
@@ -179,10 +181,10 @@ export class ServerList {
                 @if (can('limit')) { <button hlmBtn variant="outline" size="sm" type="submit">Save</button> }</form></li> } }
           @case ('allowed') {
             @for (n of hosts(); track n.id) { <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5"><div class="min-w-40 flex-1"><p><span class="font-mono break-all">{{ n.host }}</span> {{ n.name }}</p><p class="break-words">{{ n.ips.length ? 'now ' + n.ips.join(', ') : 'no address yet' }}@if (n.problem) { <span class="text-destructive"> {{ n.problem }}</span> }</p><p class="text-xs text-muted-foreground">looked up {{ n.looked | date: 'MMM d, HH:mm' }} · by {{ n.by }}, {{ n.at | date: 'MMM d, HH:mm' }}</p></div>
-              @if (can('nameMayOpen')) { <button hlmBtn [variant]="n.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!n.private" (click)="open(n.id, n.host, !n.private, true)">{{ n.private ? 'Opens private websites' : 'Allow private websites' }}</button> }
+              @if (can('nameMayOpen')) { <button hlmBtn [variant]="n.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!n.private" (click)="open(n.id, n.host, !n.private, true)">{{ n.private ? 'Opens what is private' : 'Allow what is private' }}</button> }
               @if (can('disallowName')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallowname', { id: n.id }, n.host + ' is no longer followed.')">Remove</button> }</li> } @for (a of allowed(); track a.id) {
             <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5"><div class="min-w-40 flex-1"><p><span class="font-mono break-all">{{ a.ip }}</span> {{ a.name }}</p><p class="text-xs text-muted-foreground">by {{ a.by }}, {{ a.at | date: 'MMM d, HH:mm' }}</p></div>
-              @if (can('mayOpen')) { <button hlmBtn [variant]="a.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!a.private" (click)="open(a.id, a.ip, !a.private, false)">{{ a.private ? 'Opens private websites' : 'Allow private websites' }}</button> }
+              @if (can('mayOpen')) { <button hlmBtn [variant]="a.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!a.private" (click)="open(a.id, a.ip, !a.private, false)">{{ a.private ? 'Opens what is private' : 'Allow what is private' }}</button> }
               @if (can('disallow')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallow', { id: a.id }, a.ip + ' is no longer on the list.')">Remove</button> }</li> } }
           @case ('changes') { @for (c of changes(); track c.id) { <li class="px-3 py-2.5"><p class="break-words">{{ c.what }}</p><p class="text-xs text-muted-foreground">{{ c.by }}, {{ c.at | date: 'MMM d, HH:mm' }}</p></li> } }
         }
@@ -216,23 +218,23 @@ export class OneServer {
   protected exceptions = signal<Exception[]>([]); protected order = signal<Order>({ by: 'module', down: false }); protected RULES: Columns = [[['module', 'Module'], ['explain', 'Name'], ['today', 'In 24 hours'], ['action', 'What it does']]]
   protected ordered = computed(() => sorted(this.rules(), (r, by) => r[by as 'today'], this.order())); protected explain(id: string) { return this.rules().find(r => r.id === id)?.explain ?? id }
   protected trial = viewChild.required(PreviewList); protected hosts = signal<AllowedName[]>([])
-  protected tab = signal<'modules' | 'websites' | 'rules' | 'limits' | 'allowed' | 'abuse' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
+  protected tab = signal<'modules' | 'websites' | 'ports' | 'rules' | 'limits' | 'allowed' | 'abuse' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
   protected modules = signal<ModuleInfo[]>([]); protected leaving = signal<ModuleInfo | undefined>(undefined); private off = viewChild<ElementRef<HTMLDialogElement>>('off'); private meanings = inject(Meanings)
   protected MODULE: Record<string, string> = { suggested: 'suggested', missing: 'not found here', broken: 'has a mistake' }
   protected rules = signal<Rule[]>([]); protected limits = signal<Limit[]>([]); protected allowed = signal<Allowed[]>([]); protected changes = signal<Change[]>([])
-  private ALL = [['modules', 'Modules'], ['websites', 'Websites'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
+  private ALL = [['modules', 'Modules'], ['websites', 'Websites'], ['ports', 'Ports'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
   /** Workers before 0.5 have no list of modules. AbuseIPDB is always shown, with what is missing for it. */
-  protected tabs = computed(() => this.ALL.filter(t => (t[0] !== 'modules' || this.can('modules')) && (t[0] !== 'websites' || this.can('nginx'))))
+  protected tabs = computed(() => this.ALL.filter(t => (t[0] !== 'modules' || this.can('modules')) && (t[0] !== 'websites' || this.can('nginx')) && (t[0] !== 'ports' || this.can('ports'))))
   protected ACTIONS = [['block', 'Block'], ['watch', 'Only watch'], ['off', 'Off']] as const
   protected LEVEL = LEVEL; protected val = value
-  protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && t !== 'websites' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })
+  protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && t !== 'websites' && t !== 'ports' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })
   /** Older workers do not know hours and suspects, and refuse nothing they do not know. */
   protected amount(l: Limit, count: HTMLInputElement, within: HTMLInputElement, hours: HTMLInputElement, suspect: HTMLInputElement) { return { id: l.id, count: +count.value, within: +within.value, ...(l.hours ? { hours: +hours.value } : {}), ...(l.suspect ? { suspect: +suspect.value } : {}) } }
   constructor() { effect(() => { this.tab(); if (this.online()) { this.note.set(''); void this.load() } }) }
   protected can(what: string) { return this.online() && this.servers.can(this.id(), what) }
   private async load() {
     const tab = this.tab(); this.loaded.set(false)
-    if (tab === 'abuse' || tab === 'websites') return void this.problem.set('')
+    if (tab === 'abuse' || tab === 'websites' || tab === 'ports') return void this.problem.set('')
     try { if (tab === 'modules') this.addons.set(this.can('addons') ? await get<AddonInfo[]>(`/api/servers/${this.id()}/addons`) : []); if (tab === 'rules') this.limits.set(await get<Limit[]>(`/api/servers/${this.id()}/limits`)); if (tab === 'rules') this.exceptions.set(this.can('exceptions') ? await get<Exception[]>(`/api/servers/${this.id()}/exceptions`) : []); if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
   }
   protected async change(what: string, body: unknown, done: string) {
@@ -246,7 +248,7 @@ export class OneServer {
     const l = this.limits().find(l => l.id === r.limit), m = l ? l.within / 60 : 0, after = l ? ` after ${l.count} in ${m >= 120 ? `${Math.round(m / 60)} hours` : m >= 2 ? `${Math.round(m)} minutes` : `${l.within} seconds`}` : ''
     return `${r.refused ? 'refused at once, ' : ''}${blocks ? 'blocked' : 'would be blocked'}${after}`
   }
-  protected open(id: number, who: string, yes: boolean, host: boolean) { return this.change('mayopen', { id, private: yes, host }, `${who} ${yes ? 'may open' : 'can no longer open'} private websites.`) }
+  protected open(id: number, who: string, yes: boolean, host: boolean) { return this.change('mayopen', { id, private: yes, host }, `${who} ${yes ? 'may open' : 'can no longer open'} private websites and ports.`) }
   protected ask(m: ModuleInfo) { this.leaving.set(m); this.off()?.nativeElement.showModal() }
   protected async drop() { try { await send(`/api/servers/${this.id()}`, undefined, 'DELETE'); void this.router.navigateByUrl('/servers') } catch (e) { this.problem.set(say(e)) } }
 }

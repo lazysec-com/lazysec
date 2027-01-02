@@ -141,6 +141,10 @@ sudo lazysec-worker allow 203.0.113.9 office      # never block
 sudo lazysec-worker allow home.example.com home   # never block the address of this name, looked up every 5 minutes
 ```
 
+### Private ports
+
+Under your server, **Ports** shows what the internet can reach and which service it belongs to. Make a port private, and only Tailscale and addresses you choose still reach it. It opens again after 10 minutes unless you confirm it. Read [how it works](docs/ports.md).
+
 ### Refuse attacks in Nginx, and private websites
 
 An optional add-on can also change the settings of Nginx. It refuses clear attacks such as `/.env` at the first request, by the same rules as above, and can make websites private, so that only addresses you choose can open them. It is a separate program, and you can only add it on the server:
@@ -214,7 +218,7 @@ sudo lazysec-worker key add mac --block    # or --read, or --write for full acce
 |---|---|
 | `--read` | Only look |
 | `--block` | Also block and unblock |
-| `--write` | Also switch modules, change rules, limits and allowed addresses, make websites private or public, and start an update |
+| `--write` | Also switch modules, change rules, limits and allowed addresses, make websites and ports private or public, and start an update |
 
 To open it from your other devices over Tailscale, which already encrypts:
 

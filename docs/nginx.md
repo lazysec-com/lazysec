@@ -49,7 +49,7 @@ All others depend on the answer of the website, for example a page that does not
 
 ## Private websites
 
-1. **Choose who may open them.** Under **Never blocked**, press **Allow private websites** next to an address. Being on that list is not enough by itself. A host name works too: its address is looked up every 5 minutes.
+1. **Choose who may open them.** Under **Never blocked**, press **Allow what is private** next to an address. Being on that list is not enough by itself. The same addresses can reach [private ports](ports.md). A host name works too: its address is looked up every 5 minutes.
 2. **Make a website private** under **Websites**.
 
 Or on the server:

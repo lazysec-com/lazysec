@@ -166,6 +166,21 @@ Authorization: Bearer {{key}}
 GET {{server}}/v1/addons
 Authorization: Bearer {{key}}
 
+### Ports that the internet can reach
+GET {{server}}/v1/ports
+Authorization: Bearer {{key}}
+
+### Make a port private. It opens again after 10 minutes without a confirmation
+PATCH {{server}}/v1/ports
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "port": 10000, "private": true }
+
+### Keep it private
+POST {{server}}/v1/ports/confirm
+Authorization: Bearer {{key}}
+
 ### Websites: which are private, and which rules Nginx refuses at once. Needs the add-on nginx
 GET {{server}}/v1/nginx
 Authorization: Bearer {{key}}
@@ -181,7 +196,7 @@ Content-Type: application/json
 
 { "fresh": true }
 
-### Who may open private websites: the id is in /v1/allowed
+### Who may open private websites and ports: the id is in /v1/allowed
 PATCH {{server}}/v1/allowed/1
 Authorization: Bearer {{key}}
 Content-Type: application/json

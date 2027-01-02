@@ -4,7 +4,7 @@ export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 export * from './ip.ts'
 
-export const API = { major: 1, minor: 9 } as const
+export const API = { major: 1, minor: 10 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -49,7 +49,7 @@ export type ModuleInfo = {
   fixed: boolean
   text: string
 }
-/** private: may also open private websites. */
+/** private: may also open what is private: websites and ports. */
 export type Allowed = { id: number; ip: string; name: string; at: number; by: string; private?: boolean }
 /** A host name whose address is never blocked, also after it changes, such as a home connection. ips: where it leads now. */
 export type AllowedName = { id: number; host: string; ips: string[]; looked: number; problem: string; name: string; at: number; by: string; private?: boolean }
@@ -102,6 +102,10 @@ export type Nginx = {
 }
 /** Requests of the last 7 days that match the rules which are refused at once. passed: how many of them got a normal answer, which is worth a look. */
 export type Refusals = { since: number; total: number; passed: number; list: { rule: string; site: string; path: string; count: number; passed: number; last: number }[] }
+/** A port that can be reached from the internet, or is closed there. service: who listens, if that is known. what: a well-known program that should rarely be open to everybody. fixed: why it must stay open, or ''. trial: it opens again if nobody confirms it. */
+export type PortInfo = { port: number; protocols: string[]; service: string; what: string; fixed: string; private: boolean; trial: boolean }
+/** missing: nftables is not installed. links: the network interfaces that lead to the internet; only there ports are closed. friends: how many addresses may reach private ports, besides Tailscale. until: when those on trial open again, or 0. */
+export type Ports = { state: 'ok' | 'problem' | 'missing'; text: string; links: string[]; friends: number; tailscale: boolean; until: number; list: PortInfo[] }
 export type Change = { id: number; at: number; by: string; what: string }
 
 const text: Schema = { type: 'string' }, number: Schema = { type: 'integer' }
@@ -234,13 +238,22 @@ export const ROUTES = {
     body: { type: 'object', required: ['name', 'private'], properties: { name: { type: 'string', pattern: '^[!-~]{0,253}$', maxLength: 253 }, private: { type: 'boolean' }, force: { type: 'boolean', description: 'Also if its visitors seem to come through a proxy' } } },
   },
   mayOpen: {
-    method: 'PATCH', path: '/v1/allowed/{id}', right: 'write', summary: 'Let an allowed address open private websites, or not', parameters: [NUMBER],
+    method: 'PATCH', path: '/v1/allowed/{id}', right: 'write', summary: 'Let an allowed address open private websites and ports, or not', parameters: [NUMBER],
     body: { type: 'object', required: ['private'], properties: { private: { type: 'boolean' } } },
   },
   nameMayOpen: {
-    method: 'PATCH', path: '/v1/names/{id}', right: 'write', summary: 'Let the address of a host name open private websites, or not', parameters: [NUMBER],
+    method: 'PATCH', path: '/v1/names/{id}', right: 'write', summary: 'Let the address of a host name open private websites and ports, or not', parameters: [NUMBER],
     body: { type: 'object', required: ['private'], properties: { private: { type: 'boolean' } } },
   },
+  ports: {
+    method: 'GET', path: '/v1/ports', right: 'read', summary: 'Ports that can be reached from the internet, and which of them are private',
+    answer: object({ state: text, text, links: list(text), friends: number, tailscale: { type: 'boolean' }, until: number, list: list(object({ port: number, protocols: list(text), service: text, what: text, fixed: text, private: { type: 'boolean' }, trial: { type: 'boolean' } })) }),
+  },
+  setPort: {
+    method: 'PATCH', path: '/v1/ports', right: 'write', summary: 'Make a port private or public. Private: only through Tailscale and from chosen addresses. It opens again after 10 minutes without a confirmation',
+    body: { type: 'object', required: ['port', 'private'], properties: { port: { type: 'integer', minimum: 1, maximum: 65535 }, private: { type: 'boolean' } } },
+  },
+  confirmPorts: { method: 'POST', path: '/v1/ports/confirm', right: 'write', summary: 'Keep the ports private that wait for a confirmation' },
   changes: { method: 'GET', path: '/v1/changes', right: 'read', summary: 'What was changed, and with which key', answer: list(object({ id: number, at: number, by: text, what: text })) },
   openapi: { method: 'GET', path: '/v1/openapi.json', right: 'read', summary: 'This description', answer: { type: 'object', properties: {}, additionalProperties: true } },
 } as const satisfies Record<string, Route>

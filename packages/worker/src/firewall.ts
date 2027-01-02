@@ -4,6 +4,15 @@ import { address, network } from './ip.ts'
 
 export type Block = { ip: string; seconds: number }
 const TABLE = 'inet lazysec'
+export const NFT = ['/usr/sbin/nft', '/sbin/nft', '/usr/bin/nft'].find(existsSync)
+export async function nft(program: string, args: string[], input = ''): Promise<string> {
+  const p = Bun.spawn([program, ...args], { stdin: new Blob([input]), stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C' } })
+  const timer = setTimeout(() => p.kill(9), 20000)
+  const [out, problem, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
+  clearTimeout(timer)
+  if (code) throw new Error(problem.trim().split('\n')[0]?.slice(0, 200) || `nft ended with ${code}`)
+  return out
+}
 
 /** IPv4 addresses, and IPv6 as the /64 one connection gets. Everything else is refused before it can become part of a command. */
 function element({ ip, seconds }: Block): { set: string; text: string; value: string } {
@@ -54,16 +63,11 @@ export class Firewall {
   /** The first time it is always written anew: the port or the rules may have changed since. */
   private written = false
   private busy: Promise<unknown> = Promise.resolve()
-  constructor(readonly port: number, private program = ['/usr/sbin/nft', '/sbin/nft', '/usr/bin/nft'].find(existsSync)) {}
+  constructor(readonly port: number, private program = NFT) {}
 
   private async nft(args: string[], input = ''): Promise<string> {
     if (!this.program) throw new Error('nftables is not installed (package nftables)')
-    const p = Bun.spawn([this.program, ...args], { stdin: new Blob([input]), stdout: 'pipe', stderr: 'pipe', env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C' } })
-    const timer = setTimeout(() => p.kill(9), 20000)
-    const [out, problem, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
-    clearTimeout(timer)
-    if (code) throw new Error(problem.trim().split('\n')[0]?.slice(0, 200) || `nft ended with ${code}`)
-    return out
+    return nft(this.program, args, input)
   }
   /** One change after the other. */
   private next<T>(work: () => Promise<T>): Promise<T> {

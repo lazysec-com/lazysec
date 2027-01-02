@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import type { Nginx, Refusals } from '@lazysec/api'
 import { ADDONS, installedAddon } from './addons.ts'
 import { siteName, type Engine } from './engine.ts'
-import { visitor } from './ip.ts'
-import { cidr, MOST, refusables, type Result, type Wish } from './nginx-exchange.ts'
+import { MOST, refusables, type Result, type Wish } from './nginx-exchange.ts'
+import { friends } from './ports.ts'
 import type { Store } from './store.ts'
 
 const ADDON = ADDONS.find(a => a.name === 'nginx')!, DAY = 86400000
@@ -28,10 +28,7 @@ export class Websites {
   private get fresh() { return this.store.settings<boolean>('nginx').get('fresh') === true }
   /** One setting per rule: what is set to block is refused at once, if it is clear from the address alone. The others are only counted. */
   refused(): string[] { return refusables(this.engine.modules).filter(r => this.engine.action(r) === 'block').map(r => r.id) }
-  private friends(): string[] {
-    const nets = [...this.store.allowed().filter(a => a.private).map(a => cidr(a.ip)), ...this.store.names().filter(n => n.private).flatMap(n => n.ips.map(ip => cidr(visitor(ip))))]
-    return [...new Set(nets.filter(n => n !== undefined))].slice(0, MOST.friends)
-  }
+  private friends() { return friends(this.store) }
   private wish(): Omit<Wish, 'number'> {
     const { store } = this
     return {

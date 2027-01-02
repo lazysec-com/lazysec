@@ -159,6 +159,7 @@ export function remove(sure: boolean): number {
   try { if (run('grep', '-rqsF', 'lazysec-worker nginx-log on', '/etc/nginx').ok) nginxLog(false, true, []) } catch (e) { console.error(`The Nginx log stays as it is: ${(e as Error).message}`) }
   run('systemctl', 'disable', '--now', 'lazysec-docker.service'); run('systemctl', 'disable', '--now', ...STARTED); run('systemctl', 'stop', 'lazysec-update.service')
   run('nft', 'delete', 'table', 'inet', 'lazysec')
+  if (run('nft', 'delete', 'table', 'inet', 'lazysec_ports').ok) console.log('The ports that were private are open to everybody again.')
   for (const f of [BIN, LIB, ETC, DATA, UPDATES, '/usr/local/share/lazysec', ...UNITS.map(u => join(SYSTEMD, u)), HELPING]) rmSync(f, { recursive: true, force: true })
   run('systemctl', 'daemon-reload'); run('userdel', 'lazysec')
   console.log('lazysec-worker is removed, with its settings, keys, history and blocks.')

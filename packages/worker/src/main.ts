@@ -23,6 +23,7 @@ import { addAddon, addModule, askUpdate, dockerOff, dockerOn, install, modulesFo
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
 import { listAddons } from './addons.ts'
+import { isPort, openNow, Ports, portsTableExists } from './ports.ts'
 import { forgetWebsites, Websites } from './websites.ts'
 
 const HELP = `lazysec-worker ${VERSION}
@@ -37,7 +38,7 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker unblock IP|--all             let an address, or everybody, in again
   lazysec-worker allow IP NAME                never block an address or network, and unblock it
   lazysec-worker allow HOST NAME              the same for a host name whose address changes, such as home.example.com
-                                              with --private, both may also open private websites
+                                              with --private, both may also open private websites and ports
   lazysec-worker abuseipdb key|off            use AbuseIPDB with your own key, or stop that
   lazysec-worker update                       look for a newer version now, and install it
   lazysec-worker update --auto on|off|early   by itself: a day after it came out, never, or at once
@@ -54,6 +55,9 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker sites                        which websites are private; needs the add-on nginx
   lazysec-worker sites new private|public     how websites begin that you add later
   lazysec-worker site private|public NAME     who may open a website: see "allow"
+  lazysec-worker ports                        which ports the internet can reach, and which are private
+  lazysec-worker ports private|public PORT... who may reach them: Tailscale and addresses with "allow --private", or everybody
+  lazysec-worker ports confirm                keep them private; otherwise they open again after 10 minutes
   lazysec-worker sources                      which logs would be read
   lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early] [--nginx-log on|off]   from the unpacked download
   lazysec-worker test FOLDER                  check modules with their samples
@@ -140,11 +144,12 @@ async function main(args: string[]): Promise<number> {
       tell()
       catalog.containers = () => sources.containers
       if (BUILD.signers) api.updates = { setting: config.updates, state: readState, request: REQUEST }
-      await blocker.sync()
+      const ports = api.ports = new Ports(store)
+      await blocker.sync(); await ports.sync(Date.now())
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
       tidy()
       void names.look(Date.now()); void abuse.tick()
-      const timer = setInterval(tidy, 600000), often = setInterval(() => { void engine.people.tidy(Date.now(), crawler, ip => !!engine.spared(ip)).catch(e => console.error('Suspects:', (e as Error).message)); void names.look(Date.now()); tell() }, 5000)
+      const timer = setInterval(tidy, 600000), often = setInterval(() => { void engine.people.tidy(Date.now(), crawler, ip => !!engine.spared(ip)).catch(e => console.error('Suspects:', (e as Error).message)); void names.look(Date.now()); tell(); void ports.sync(Date.now()) }, 5000)
       console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${engine.modules.map(m => m.name).join(', ') || 'no modules'}. API on ${api.listening().join(' and ')}`)
       if (!readKeys(keyFile).length) console.log('There is no key yet: sudo lazysec-worker key add NAME --write')
       await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
@@ -223,7 +228,7 @@ async function main(args: string[]): Promise<number> {
         const store = openStore(folders.data), host = second.toLowerCase(), now = Date.now()
         if (!store.allowName(host, third, 'the server', now)) console.log('It was already on the list')
         else store.changed('the server', `allowed the address of ${host} (${third})`, now)
-        if (flags.has('--private')) { store.mayOpen('names', store.names().find(n => n.host === host)!.id, true); store.changed('the server', `${host} may open private websites`, now) }
+        if (flags.has('--private')) { store.mayOpen('names', store.names().find(n => n.host === host)!.id, true); store.changed('the server', `${host} may open private websites and ports`, now) }
         await new Names(store, async (_, nets) => undo(store, nets, `allowed: ${host}`, now)).look(now)
         const n = store.names().find(n => n.host === host); store.close()
         console.log(n?.ips.length ? `${host} is now at ${n.ips.join(', ')}. That is never blocked, and it is looked up again every 5 minutes.` : `${n?.problem || 'Its address is not known yet'}. It is tried again every minute.`)
@@ -235,8 +240,8 @@ async function main(args: string[]): Promise<number> {
       const store = openStore(folders.data), [ip, size] = second!.split('/')
       if (!store.allow(size ? `${address(ip!)}/${size}` : address(ip!)!, third, 'the server', Date.now())) console.log('It was already on the list')
       if (flags.has('--private')) store.mayOpen('allowed', store.allowed().find(a => a.ip === (size ? `${address(ip!)}/${size}` : address(ip!)))!.id, true)
-      undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})${flags.has('--private') ? ', also to open private websites' : ''}`, Date.now()); store.close()
-      console.log(`${second} is never blocked from now on${flags.has('--private') ? ', and may open private websites' : ''}.`)
+      undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})${flags.has('--private') ? ', also to open private websites and ports' : ''}`, Date.now()); store.close()
+      console.log(`${second} is never blocked from now on${flags.has('--private') ? ', and may open private websites and ports' : ''}.`)
       return 0
     }
     case 'abuseipdb': {
@@ -324,6 +329,25 @@ async function main(args: string[]): Promise<number> {
         for (const s of f.sites) console.log(`${s.private ? 'private' : 'public '}  ${s.ready || !s.private ? '' : 'NOT DONE  '}${s.name || '(no name)'}${s.names.length > 1 ? `  (${s.names.slice(1, 5).join(', ')})` : ''}${s.problem ? `  ${s.problem}` : ''}`)
         console.log(`\n${f.friends} addresses may open private websites. New ones begin as ${f.fresh ? 'private' : 'public'}. ${websites.result()?.rules.length || 'No'} rules are refused at once: sudo lazysec-worker refused${f.state === 'problem' ? `\nPROBLEM: ${f.text}` : ''}`)
         return f.state === 'problem' ? 1 : 0
+      } finally { store.close() }
+    }
+    case 'ports': {
+      const list = words.slice(2).map(w => /^[0-9]{1,5}$/.test(w) ? Number(w) : 0), close = second === 'private', now = Date.now()
+      if (second && !(second === 'confirm' && !list.length) && !((close || second === 'public') && list.length && list.every(isPort))) throw new Error('Usage: lazysec-worker ports, ports private PORT, ports public PORT, or ports confirm')
+      // While it still has the rights: this also helps if the service does not run.
+      if (second === 'public') await openNow(list)
+      const stands = await portsTableExists(), store = openStore(folders.data), ports = new Ports(store)
+      try {
+        const why = second === 'confirm' ? ports.confirm('the server', now) : second ? await ports.change(list, close, 'the server', now) : ''
+        if (why) throw new Error(why)
+        if (second === 'confirm') { console.log(`Kept private: ${ports.closed.join(', ')}`); return 0 }
+        if (close) { console.log(`${list.join(', ')}: private in a few seconds, open only for Tailscale, this server itself and addresses that were allowed with --private.\nCheck that everything works, then keep it: sudo lazysec-worker ports confirm\nOtherwise it opens again in 10 minutes.`); return 0 }
+        if (second) { console.log(`${list.join(', ')}: lazysec no longer closes it.`); return 0 }
+        const f = await ports.facts(now), lost = f.list.some(p => p.private) && !stands
+        console.log(`Interfaces to the internet: ${f.links.join(', ') || 'none found'}\n`)
+        for (const p of f.list) console.log(`${String(p.port).padStart(6)}  ${p.protocols.join('+').padEnd(8)} ${(p.private ? p.trial ? 'on trial' : 'private' : 'public').padEnd(9)} ${p.service.padEnd(24)} ${[p.what + (p.what && !p.private && !p.fixed ? ': should be private' : ''), p.fixed, p.protocols.length ? '' : 'nothing listens here now'].filter(Boolean).join('. ')}`.trimEnd())
+        console.log(`\nPublic means that lazysec does not close it; another firewall still can.${f.until ? `\nOn trial for ${Math.ceil((f.until - now) / 60000)} more minutes. Keep it: sudo lazysec-worker ports confirm` : ''}${f.text ? `\nPROBLEM: ${f.text}` : lost ? '\nPROBLEM: the private ports are not closed now. See: journalctl -u lazysec-worker' : ''}`)
+        return lost || f.text ? 1 : 0
       } finally { store.close() }
     }
     case 'docker-logs': { // the service lazysec-docker

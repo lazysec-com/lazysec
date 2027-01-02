@@ -1,7 +1,7 @@
 /** Everything the page asks from lazysec on this computer. */
-import type { Abuse, AddonInfo, Nginx, Refusals, Site, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, Lookup, ModuleInfo, Preview, Range, Rule, Score, Suspect } from '../../../packages/api/src/index.ts'
+import type { Abuse, AddonInfo, Nginx, PortInfo, Ports, Refusals, Site, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, Lookup, ModuleInfo, Preview, Range, Rule, Score, Suspect } from '../../../packages/api/src/index.ts'
 import type { News, Seen, State } from '../../../packages/app/src/messages.ts'
-export type { Abuse, AddonInfo, Nginx, Refusals, Site, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, ModuleInfo, News, Preview, Range, Rule, Score, Seen, State, Suspect }
+export type { Abuse, AddonInfo, Nginx, PortInfo, Ports, Refusals, Site, Allowed, AllowedName, Change, Decision, Event, Exception, Group, History, Limit, ModuleInfo, News, Preview, Range, Rule, Score, Seen, State, Suspect }
 
 export type Start = { new: boolean; here: boolean; session: boolean; locked: boolean; shortest: number; page: string }
 export type Answer = { server: string; ok: boolean; text: string }

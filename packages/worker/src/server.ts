@@ -16,6 +16,7 @@ import { preview } from './preview.ts'
 import type { Store } from './store.ts'
 import type { Sources } from './sources.ts'
 import { listAddons } from './addons.ts'
+import type { Ports } from './ports.ts'
 import type { Websites } from './websites.ts'
 
 const QUEUE = 4_000_000, HEARTBEAT = 15000, MOST_VIEWERS = 50, REPLAY = 50_000
@@ -46,6 +47,7 @@ export class Api {
   abuse: Abuse | undefined
   names: Names | undefined
   websites: Websites | undefined
+  ports: Ports | undefined
   addons = listAddons
   private trying = false
   private searching = 0
@@ -95,7 +97,7 @@ export class Api {
   private check() {
     this.keys.refresh()
     const version = this.store.version()
-    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync(); void this.names?.look(Date.now()); this.websites?.sync(Date.now()) } // changed by a command
+    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync(); void this.names?.look(Date.now()); this.websites?.sync(Date.now()); void this.ports?.sync(Date.now()) } // changed by a command
     for (const v of this.viewers) if (!this.keys.valid(v.key)) this.end(v)
     for (const [ip, w] of this.wrong) if (w.since < Date.now() - 60000) this.wrong.delete(ip)
   }
@@ -153,7 +155,7 @@ export class Api {
         if (wrong) throw new Refusal(400, wrong)
       }
       const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : await this.do(name, key, given, body, request.signal)
-      if (route.method !== 'GET') this.websites?.sync(Date.now())
+      if (route.method !== 'GET') { this.websites?.sync(Date.now()); await this.ports?.sync(Date.now()) }
       return result instanceof Response ? result : Response.json(result ?? { ok: true }, { headers: { 'cache-control': 'no-store' } })
     }
     throw new Refusal(other ? 405 : 404, other ? 'This address does not do that' : 'There is nothing here. See /v1/openapi.json')
@@ -313,8 +315,17 @@ export class Api {
       case 'mayOpen': case 'nameMayOpen': {
         const what = name === 'mayOpen' ? 'allowed' : 'names', id = Number(given.id), a = what === 'allowed' ? store.allowed().find(a => a.id === id)?.ip : store.names().find(n => n.id === id)?.host
         if (!a) throw new Refusal(404, 'There is no such entry')
-        change(`${a} ${body.private ? 'may' : 'may no longer'} open private websites`, () => store.mayOpen(what, id, body.private === true))
+        change(`${a} ${body.private ? 'may' : 'may no longer'} open private websites and ports`, () => store.mayOpen(what, id, body.private === true))
         return this.websites?.here ? this.carried(this.websites) : undefined
+      }
+      case 'ports': return this.ports?.facts(now) ?? { state: 'missing', text: '', links: [], friends: 0, tailscale: false, until: 0, list: [] }
+      case 'setPort': case 'confirmPorts': {
+        if (!this.ports) throw new Refusal(409, 'This worker cannot close ports')
+        const why = name === 'setPort' ? await this.ports.change([Number(body.port)], body.private === true, key.name, now) : this.ports.confirm(key.name, now)
+        if (why) throw new Refusal(409, why)
+        const wrong = await this.ports.sync(Date.now())
+        if (wrong) throw new Refusal(503, `Saved, but the firewall has a problem: ${wrong}`)
+        return
       }
       case 'changes': return store.changes()
       case 'openapi': return openapi(VERSION)

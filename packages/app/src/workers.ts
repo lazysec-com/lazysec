@@ -1,5 +1,5 @@
 /** Connections to the workers. Keeps the newest events of all servers and comes back after every break. */
-import { API, type Abuse, type Decision, type Event, type Hello, type History, type Lookup, type Nginx, type Preview, type Refusals, type Score, type Suspect } from '@lazysec/api'
+import { API, type Abuse, type Decision, type Event, type Hello, type History, type Lookup, type Nginx, Ports, type Preview, type Refusals, type Score, type Suspect } from '@lazysec/api'
 import type { News, Seen, State } from './messages.ts'
 import type { Server } from './vault.ts'
 
@@ -58,6 +58,13 @@ export const cleanNginx = (v: unknown): Nginx => {
     rules: texts(n.rules),
     sites: list(n.sites, 2000).map(x => { const s = one(x); return { name: text(s.name, 253), names: list(s.names, 50).map(y => text(y, 253)), private: s.private === true, ready: s.ready === true, problem: text(s.problem), own: s.own === true, forwards: s.forwards === true } }),
     repairs: list(n.repairs, 20).map(x => ({ at: number(one(x).at), site: text(one(x).site, 253) })),
+  }
+}
+export const cleanPorts = (v: unknown): Ports => {
+  const p = one(v), state = text(p.state, 10)
+  return {
+    state: state === 'ok' || state === 'problem' ? state : 'missing', text: text(p.text), links: texts(p.links, 20), friends: number(p.friends), tailscale: p.tailscale === true, until: number(p.until),
+    list: list(p.list, 2000).map(x => { const o = one(x); return { port: number(o.port), protocols: texts(o.protocols, 2), service: text(o.service), what: text(o.what, 60), fixed: text(o.fixed), private: o.private === true, trial: o.trial === true } }),
   }
 }
 export const cleanRefusals = (v: unknown): Refusals => { const r = one(v); return { since: number(r.since), total: number(r.total), passed: number(r.passed), list: list(r.list, 200).map(x => { const g = one(x); return { rule: text(g.rule, 60), site: text(g.site), path: text(g.path), count: number(g.count), passed: number(g.passed), last: number(g.last) } }) } }
