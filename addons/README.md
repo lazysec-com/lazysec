@@ -99,7 +99,7 @@ So nothing with root rights listens: no port, no socket, no permanent process.
 | `/var/lib/lazysec-nginx/known.json` | add-on | add-on only: what is in force |
 | `/etc/nginx/lazysec/` | add-on | Nginx |
 
-**What a worker that was taken over can do:** refuse attacks or not, choose who may open private websites, and make a website private or public. It has no way to send a path, a command, or text for Nginx:
+**What a worker that was taken over can do:** choose which of the signed rules are refused, who may open private websites, and which websites are private. It has no way to send a path, a command, or text for Nginx:
 
 - The wishes contain only website names, addresses, names of rules, and yes or no. One wrong value, and none of them is used.
 - They are read without following a link, without waiting for a pipe, and up to 1 MB.
@@ -133,7 +133,7 @@ Its result has at least `version`, `at` (time), `state` (`ok` or `problem`) and 
 4. **Believe nothing** from the worker. Check type, length and range again, even if the worker did.
 5. **Write every line yourself.** Never pass on a path, a command or a piece of settings.
 6. **Programs get a list of arguments,** never a shell.
-7. **Show first, then ask.** After `add`, nothing behaves differently until the owner chooses something.
+7. **Show first, then ask.** `add` says exactly what will change and what will behave differently.
 8. **All or nothing.** Save what was there, check the new, go back if anything fails, and say why.
 9. **When in doubt, stay closed.** Missing or damaged information never opens anything.
 10. **Give everything back.** After `remove`, each file is as it was, to the letter.

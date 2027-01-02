@@ -1,9 +1,9 @@
 # The add-on `nginx`
 
-It does two things, which you can use apart. Both are off after you add it.
+It does two things:
 
-- **Refuse clear attacks:** a request such as `/.env` gets "403" at once, from any address. Without it, Nginx answers an attacker until it is blocked in the firewall.
-- **Private websites:** only addresses that you choose can open them. Everybody else gets "403".
+- **Refuse clear attacks:** a request such as `/.env` gets "403" at once, from any address. Without it, Nginx answers an attacker until it is blocked in the firewall. This starts when you add it, and follows the rules.
+- **Private websites:** only addresses that you choose can open them. Everybody else gets "403". No website is private until you choose it.
 
 Nginx does the refusing itself. If lazysec stops, private websites stay private.
 
@@ -15,26 +15,36 @@ It needs Nginx 1.18 or newer on the server itself, as the systemd service `nginx
 
 ## Refuse clear attacks
 
-In the interface: **Servers → your server → Websites**.
+Each rule has one setting, in the interface under **Servers → your server → Rules**. The add-on follows it by itself:
 
-1. Press **Last 7 days**. It shows which requests would have been refused, and if any of them got a normal answer. If one of those is not an attack, leave its rule out.
-2. Press **Turn on**.
+| Setting | Firewall | Nginx |
+|---|---|---|
+| **Block** | Counts; blocks the address when a limit is reached | Refuses at once, if the attack is clear from the address of the page alone |
+| **Only watch** | Shows it, never blocks | Nothing |
+| **Off** | Nothing | Nothing |
 
-Refused are only requests whose address alone shows the attack:
+The page says what each rule does: "refused at once, blocked after 5 in 10 minutes", or only "blocked after 5 in 10 minutes".
 
-| Rule | Example |
+These can be refused at once:
+
+| Rule | Looks for |
 |---|---|
 | `web-env` | `/.env` |
-| `web-git` | `/.git/config` |
+| `web-git` | Source code, such as `/.git/config` |
 | `web-secrets` | Keys and passwords |
-| `web-system-files` | `/?x=../../etc/passwd` |
-| `web-code` | Tries to run code |
+| `web-system-files` | Files of the server, such as `/?x=../../etc/passwd` |
+| `web-code` | A way to run its own code |
 | `web-devices` | Pages of routers and server hardware |
 
+All others depend on the answer of the website, for example a page that does not exist. Nginx does not know that in advance, so they are only counted.
+
+`sudo lazysec-worker refused` shows which rules are refused now, and what they matched in the last 7 days. You also see this before you add the add-on, and later under **Websites → Last 7 days**.
+
+- **It does not depend on blocking.** A server that only watches refuses too. To refuse nothing, set the rules to "Only watch".
+- **Everybody is refused**, also addresses under "Never blocked".
 - Tricks such as `/%2eenv`, `//.env` and `/a/../.env` are refused too. An address that is encoded twice, such as `/%252eenv`, is not: Nginx looks for a file with exactly that name.
-- Each rule can be left out, under **Which attacks**. A rule that you turned off or set to "only watch" under **Rules** is not refused either.
-- **Not an attack?** in the Monitor turns a rule off for one website. That also counts here.
-- Rules from modules of your own are never refused here.
+- **Not an attack?** in the Monitor turns a rule off for one website, also here.
+- New rules from an update are applied by themselves. Rules from modules of your own are never refused here, only counted.
 - A refused request is still in the log, and still counts towards a block.
 
 ## Private websites
@@ -49,6 +59,7 @@ sudo lazysec-worker allow 203.0.113.9 office --private
 sudo lazysec-worker allow home.example.com home --private
 sudo lazysec-worker sites                               # which are private
 sudo lazysec-worker site private team.example.com       # or public
+sudo lazysec-worker sites new private                   # websites that you add later; or public
 ```
 
 - All names of a website belong together: `example.com` and `www.example.com` in one `server { }` are private together. Websites are listed by their first name.

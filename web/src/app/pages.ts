@@ -167,7 +167,7 @@ export class ServerList {
               <p class="mt-0.5 text-xs break-all text-muted-foreground">{{ m.found || (m.state === 'broken' ? '' : 'Nothing found for it on this server') }}@if (m.state === 'on') { · {{ m.rules }} rules · {{ m.today }} in 24 hours }</p></div>
               @if (m.state !== 'broken') { @if (can('module') && !m.fixed) { <button hlmBtn [variant]="m.state === 'on' ? 'outline' : m.state === 'suggested' ? 'default' : 'outline'" size="sm" (click)="m.state === 'on' ? ask(m) : change('module', { id: m.name, on: true }, m.name + ' is on. It reads what happens from now on.')">{{ m.state === 'on' ? 'Turn off' : 'Turn on' }}</button> } @else { <span hlmBadge variant="secondary">{{ m.state === 'on' ? 'on' : 'off' }}</span> } }</li> } }
           @case ('rules') { @for (r of ordered(); track r.id) {
-            <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p class="break-words">{{ r.explain }}</p><p class="text-xs text-muted-foreground">{{ r.id }} · {{ r.today }} in 24 hours</p></div>
+            <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p class="break-words">{{ r.explain }}</p><p class="text-xs text-muted-foreground">{{ r.id }} · {{ r.today }} in 24 hours · {{ does(r, s.mode === 'block') }}</p></div>
               @if (can('rule')) { <select [attr.aria-label]="'What ' + r.id + ' does'" (change)="change('rule', { id: r.id, action: val($event) }, r.id + ' is changed.')">@for (a of ACTIONS; track a[0]) { <option [value]="a[0]" [selected]="a[0] === r.action">{{ a[1] }}{{ a[0] === r.original ? ' (original)' : '' }}</option> }</select> } @else { <span hlmBadge variant="secondary">{{ r.action }}</span> }</li> } }
           @case ('limits') { @for (l of limits(); track l.id) {
             <li class="flex flex-wrap items-center gap-3 px-3 py-2.5"><div class="min-w-48 flex-1"><p class="break-words">{{ l.explain }}</p><p class="text-xs text-muted-foreground">{{ l.id }}</p></div>
@@ -233,13 +233,19 @@ export class OneServer {
   private async load() {
     const tab = this.tab(); this.loaded.set(false)
     if (tab === 'abuse' || tab === 'websites') return void this.problem.set('')
-    try { if (tab === 'modules') this.addons.set(this.can('addons') ? await get<AddonInfo[]>(`/api/servers/${this.id()}/addons`) : []); if (tab === 'rules') this.exceptions.set(this.can('exceptions') ? await get<Exception[]>(`/api/servers/${this.id()}/exceptions`) : []); if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
+    try { if (tab === 'modules') this.addons.set(this.can('addons') ? await get<AddonInfo[]>(`/api/servers/${this.id()}/addons`) : []); if (tab === 'rules') this.limits.set(await get<Limit[]>(`/api/servers/${this.id()}/limits`)); if (tab === 'rules') this.exceptions.set(this.can('exceptions') ? await get<Exception[]>(`/api/servers/${this.id()}/exceptions`) : []); if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
   }
   protected async change(what: string, body: unknown, done: string) {
     this.problem.set(''); this.note.set('')
     try { await send(`/api/servers/${this.id()}/${what}`, body); if (what === 'module') void this.meanings.load(this.id()); await this.load(); this.note.set(done) } catch (e) { await this.load(); this.problem.set(say(e)) }
   }
   protected addons = signal<AddonInfo[]>([])
+  /** What really happens with a rule on this server. */
+  protected does(r: Rule, blocks: boolean) {
+    if (r.action !== 'block') return r.action === 'off' ? 'off' : 'only watches'
+    const l = this.limits().find(l => l.id === r.limit), m = l ? l.within / 60 : 0, after = l ? ` after ${l.count} in ${m >= 120 ? `${Math.round(m / 60)} hours` : m >= 2 ? `${Math.round(m)} minutes` : `${l.within} seconds`}` : ''
+    return `${r.refused ? 'refused at once, ' : ''}${blocks ? 'blocked' : 'would be blocked'}${after}`
+  }
   protected open(id: number, who: string, yes: boolean, host: boolean) { return this.change('mayopen', { id, private: yes, host }, `${who} ${yes ? 'may open' : 'can no longer open'} private websites.`) }
   protected ask(m: ModuleInfo) { this.leaving.set(m); this.off()?.nativeElement.showModal() }
   protected async drop() { try { await send(`/api/servers/${this.id()}`, undefined, 'DELETE'); void this.router.navigateByUrl('/servers') } catch (e) { this.problem.set(say(e)) } }

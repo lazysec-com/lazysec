@@ -197,18 +197,20 @@ export class Api {
         return
       }
       case 'disallow': change(`removed allowed address ${store.allowed().find(a => a.id === Number(given.id))?.ip ?? ''}`, () => { if (!store.disallow(Number(given.id))) throw new Refusal(404, 'There is no such entry') }); return
-      case 'rules': return engine.listRules(now)
+      case 'rules': { const at = new Set(this.websites?.here ? this.websites.refused() : []); return engine.listRules(now).map(r => ({ ...r, refused: at.has(r.id) })) }
       case 'rule': {
         const rule = engine.rules.get(String(given.id))
         if (!rule) throw new Refusal(404, 'There is no such rule')
         const action = body.action === 'original' || body.action === rule.action ? undefined : body.action
-        return change(`rule ${rule.id} set to ${action ?? `${rule.action} (original)`}`, () => store.set('rule', rule.id, action))
+        change(`rule ${rule.id} set to ${action ?? `${rule.action} (original)`}`, () => store.set('rule', rule.id, action))
+        return this.followed()
       }
       case 'modules': return this.catalog?.list(now) ?? []
       case 'module': {
         if (!this.catalog?.modules.some(m => m.name === given.id)) throw new Refusal(404, 'There is no such module')
         try { this.catalog.switch(String(given.id), body.on === true, key.name, now) } catch (e) { throw new Refusal(409, (e as Error).message) }
-        return this.apply()
+        this.apply()
+        return this.followed()
       }
       case 'limits': return engine.listLimits()
       case 'limit': {
@@ -283,23 +285,17 @@ export class Api {
       case 'except': {
         const rule = engine.rules.get(String(body.rule)), site = siteName(String(body.site))
         if (!rule) throw new Refusal(404, 'There is no such rule')
-        return change(`turned off ${rule.id} for ${site}`, () => { if (!store.except(rule.id, site, key.name, now)) throw new Refusal(409, 'This is already turned off there') })
+        change(`turned off ${rule.id} for ${site}`, () => { if (!store.except(rule.id, site, key.name, now)) throw new Refusal(409, 'This is already turned off there') })
+        return this.followed()
       }
-      case 'endException': { const x = store.exceptions().find(x => x.id === Number(given.id)); return change(`turned on ${x?.rule ?? 'a rule'} for ${x?.site ?? ''} again`, () => { if (!store.endException(Number(given.id))) throw new Refusal(404, 'There is no such entry') }) }
+      case 'endException': { const x = store.exceptions().find(x => x.id === Number(given.id)); change(`turned on ${x?.rule ?? 'a rule'} for ${x?.site ?? ''} again`, () => { if (!store.endException(Number(given.id))) throw new Refusal(404, 'There is no such entry') }); return this.followed() }
       case 'addons': return this.addons()
       case 'nginx': return this.websites?.facts(now) ?? {}
       case 'refusals': return this.nginx().refusals(now)
       case 'setNginx': {
         const w = this.nginx()
-        for (const k of ['refuse', 'fresh'] as const) if (typeof body[k] === 'boolean') {
-          if (k === 'fresh' && body[k]) this.closable(w)
-          change(k === 'refuse' ? `Nginx ${body[k] ? 'refuses' : 'no longer refuses'} clear attacks` : `new websites begin as ${body[k] ? 'private' : 'public'}`, () => w.set(k, body[k] as boolean))
-        }
-        return this.carried(w)
-      }
-      case 'refuseRule': {
-        const w = this.nginx()
-        change(`Nginx ${body.on ? 'refuses' : 'does not refuse'} ${given.id}`, () => { if (!w.refuseRule(String(given.id), body.on === true)) throw new Refusal(404, 'There is no such rule, or it is not clear enough to refuse a visitor at once') })
+        if (body.fresh) this.closable(w)
+        change(`new websites begin as ${body.fresh ? 'private' : 'public'}`, () => w.startPrivate(body.fresh === true))
         return this.carried(w)
       }
       case 'site': {
@@ -328,6 +324,8 @@ export class Api {
 
   private nginx() { if (!this.websites?.here) throw new Refusal(409, 'This needs the add-on nginx. On the server: sudo lazysec-worker addon add nginx'); return this.websites }
   private closable(w: Websites) { const why = w.result()?.closed; if (why) throw new Refusal(409, `Websites cannot be made private here. ${why}`) }
+  /** After a change of rules: if that changes what Nginx refuses, the answer waits for it. */
+  private async followed() { const w = this.websites; if (w?.here && w.sync(Date.now())) await this.carried(w) }
   /** The answer comes when Nginx really does it, or says why not. */
   private async carried(w: Websites) { const wrong = await w.done(); if (wrong) throw new Refusal(409, `Saved, but not done yet: ${wrong}`) }
   /** Only the other settings that were given change; a limit without a number for suspects does not get one. */

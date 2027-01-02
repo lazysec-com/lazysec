@@ -54,8 +54,8 @@ export const cleanHistory = (v: unknown): History => {
 export const cleanNginx = (v: unknown): Nginx => {
   const n = one(v), state = text(n.state, 10)
   return {
-    state: ['ok', 'waiting', 'problem'].includes(state) ? state as Nginx['state'] : 'off', text: text(n.text, 600), at: number(n.at), closed: text(n.closed), refuse: n.refuse === true, fresh: n.fresh === true, friends: number(n.friends),
-    rules: list(n.rules, 200).map(x => { const r = one(x); return { id: text(r.id, 60), explain: text(r.explain), on: r.on === true, active: r.active === true } }),
+    state: ['ok', 'waiting', 'problem'].includes(state) ? state as Nginx['state'] : 'off', text: text(n.text, 600), at: number(n.at), closed: text(n.closed), fresh: n.fresh === true, friends: number(n.friends),
+    rules: texts(n.rules),
     sites: list(n.sites, 2000).map(x => { const s = one(x); return { name: text(s.name, 253), names: list(s.names, 50).map(y => text(y, 253)), private: s.private === true, ready: s.ready === true, problem: text(s.problem), own: s.own === true, forwards: s.forwards === true } }),
     repairs: list(n.repairs, 20).map(x => ({ at: number(one(x).at), site: text(one(x).site, 253) })),
   }
@@ -65,7 +65,7 @@ export const cleanRefusals = (v: unknown): Refusals => { const r = one(v); retur
 const one = (v: unknown) => (v ?? {}) as Record<string, unknown>
 /** What one server has to show: each list with exactly these fields. */
 export const CLEAN: Record<string, (v: unknown) => unknown> = {
-  rules: v => { const r = one(v); return { id: text(r.id, 60), module: text(r.module, 60), explain: text(r.explain), action: text(r.action, 10), original: text(r.original, 10), limit: text(r.limit, 60), limits: texts(r.limits), today: number(r.today) } },
+  rules: v => { const r = one(v); return { id: text(r.id, 60), module: text(r.module, 60), explain: text(r.explain), action: text(r.action, 10), original: text(r.original, 10), limit: text(r.limit, 60), limits: texts(r.limits), today: number(r.today), refused: r.refused === true } },
   modules: v => { const m = one(v), state = text(m.state, 10); return { name: text(m.name, 60), description: text(m.description), state: ['on', 'off', 'suggested', 'missing'].includes(state) ? state : 'broken', found: text(m.found), own: m.own === true, rules: number(m.rules), today: number(m.today), protects: m.protects === true, fixed: m.fixed === true, text: text(m.text) } },
   limits: v => { const l = one(v); return { id: text(l.id, 60), module: text(l.module, 60), explain: text(l.explain), count: number(l.count), within: number(l.within), hours: number(l.hours), suspect: number(l.suspect) } },
   allowed: v => { const a = one(v); return { id: number(a.id), ip: text(a.ip, 50), name: text(a.name, 80), at: number(a.at), by: text(a.by, 60), private: a.private === true } },

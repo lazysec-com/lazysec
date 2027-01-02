@@ -22,8 +22,8 @@ sudo lazysec-worker addon remove nginx
 
 1. Looks if the add-on fits this server, for example if Nginx runs here.
 2. Downloads it, in the same version as your worker, and checks its signature.
-3. Shows which files will change, and asks. Until you say yes, nothing is changed.
-4. Turns it on. If it does not work, it is taken away again.
+3. Shows which files will change and what it will do, and asks. Until you say yes, nothing is changed.
+4. Turns it on. It begins to work at once. If it does not work, it is taken away again.
 
 `remove` first takes back what the add-on changed, then deletes it. If that is not possible, it says why and leaves everything as it is. Before it asks, it lists what will be open afterwards.
 

@@ -50,7 +50,9 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker nginx-log on|off             let Nginx also write which website was asked for, or undo that
   lazysec-worker addon list                   programs that may change one part of this server, such as Nginx
   lazysec-worker addon add|remove NAME        download and start one, or undo what it did
+  lazysec-worker refused                      which rules Nginx refuses at once, and what they matched in the last 7 days
   lazysec-worker sites                        which websites are private; needs the add-on nginx
+  lazysec-worker sites new private|public     how websites begin that you add later
   lazysec-worker site private|public NAME     who may open a website: see "allow"
   lazysec-worker sources                      which logs would be read
   lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early] [--nginx-log on|off]   from the unpacked download
@@ -289,6 +291,14 @@ async function main(args: string[]): Promise<number> {
       }
       throw new Error('Usage: lazysec-worker addon list, addon add NAME, or addon remove NAME')
     }
+    case 'refused': {
+      const store = openStore(folders.data), catalog = new Catalog(folders.modules, join(folders.config, 'modules'), store, readConfig(folders.config).modules), engine = new Engine(catalog.active(), store), websites = new Websites(engine, store, folders.data), ids = websites.refused(), past = websites.refusals(Date.now()), plain = (s: string) => s.replace(/\p{C}/gu, '?').slice(0, 120)
+      store.close()
+      console.log(ids.length ? `Refused at once${websites.here ? '' : ', with the add-on nginx'}, from every address:\n${ids.map(id => `  ${id.padEnd(18)} ${engine.rules.get(id)!.explain}`).join('\n')}` : 'No rule is refused at once.')
+      if (ids.length) console.log(`\nIn the last 7 days, ${past.total} requests matched. ${past.passed ? `${past.passed} of them got a normal answer:` : 'None of them got a normal answer.'}`)
+      for (const g of past.list.filter(g => g.passed).slice(0, 15)) console.log(`  ${String(g.passed).padStart(5)}x  ${plain(g.site + g.path)}  (${g.rule})`)
+      return 0
+    }
     case 'sites': case 'site': {
       const store = openStore(folders.data), websites = new Websites(new Engine([], store), store, folders.data), f = websites.facts(Date.now())
       try {
@@ -303,8 +313,16 @@ async function main(args: string[]): Promise<number> {
           console.log(`${s.name} becomes ${second} in a few seconds. Look: sudo lazysec-worker sites`)
           return 0
         }
+        if (second === 'new') {
+          if (third !== 'private' && third !== 'public') throw new Error('Usage: lazysec-worker sites new private|public')
+          if (third === 'private' && f.closed) throw new Error(`Websites cannot be made private here. ${f.closed}`)
+          websites.startPrivate(third === 'private'); store.changed('the server', `new websites begin as ${third}`, Date.now())
+          console.log(`Websites that you add later begin as ${third}, in a few seconds. Those that are here now stay as they are.`)
+          return 0
+        }
+        if (second) throw new Error('Usage: lazysec-worker sites, or sites new private|public')
         for (const s of f.sites) console.log(`${s.private ? 'private' : 'public '}  ${s.ready || !s.private ? '' : 'NOT DONE  '}${s.name || '(no name)'}${s.names.length > 1 ? `  (${s.names.slice(1, 5).join(', ')})` : ''}${s.problem ? `  ${s.problem}` : ''}`)
-        console.log(`\n${f.friends} addresses may open private websites. New ones begin as ${f.fresh ? 'private' : 'public'}. Attacks are ${f.refuse ? '' : 'not '}refused.${f.state === 'problem' ? `\nPROBLEM: ${f.text}` : ''}`)
+        console.log(`\n${f.friends} addresses may open private websites. New ones begin as ${f.fresh ? 'private' : 'public'}. ${websites.result()?.rules.length || 'No'} rules are refused at once: sudo lazysec-worker refused${f.state === 'problem' ? `\nPROBLEM: ${f.text}` : ''}`)
         return f.state === 'problem' ? 1 : 0
       } finally { store.close() }
     }

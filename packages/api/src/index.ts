@@ -36,7 +36,7 @@ export type Decision = {
   state: 'blocked' | 'would-block' | 'spared' | 'noticed' | 'undone'
   why: string
 }
-export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; /** All of them; `limit` is the first. */ limits: string[]; alert: boolean; today: number }
+export type Rule = { id: string; module: string; explain: string; action: Action; original: Action; limit: string | null; /** All of them; `limit` is the first. */ limits: string[]; alert: boolean; today: number; /** Nginx refuses it at once. Needs the add-on nginx. */ refused?: boolean }
 /** hours: how long a first block lasts. suspect: the smaller number for suspects, or 0 if there is none. */
 export type Amount = { count: number; within: number; hours: number; suspect: number }
 export type Limit = { id: string; module: string; explain: string; original: Amount } & Amount
@@ -94,14 +94,13 @@ export type AddonInfo = { name: string; title: string; description: string; stat
 /** private: only chosen addresses get in. ready: Nginx really does what was chosen; if not, `problem` says why. own: its settings have allow or deny rules too. forwards: it only sends visitors on. */
 export type Site = { name: string; names: string[]; private: boolean; ready: boolean; problem: string; own: boolean; forwards: boolean }
 /** What the add-on nginx does. state: off: not added. waiting: a change is not done yet. closed: why websites cannot be private here, or ''.
- *  refuse: attacks get 403 at the first request. fresh: new websites begin as private. friends: how many addresses may open private websites. */
+ *  rules: whose requests get 403 at once: those set to block that are clear from the address alone. fresh: new websites begin as private. friends: how many addresses may open private websites. */
 export type Nginx = {
-  state: 'off' | 'ok' | 'waiting' | 'problem'; text: string; at: number; closed: string; refuse: boolean; fresh: boolean; friends: number
-  /** active: the rule blocks; one that only watches refuses nothing. */
-  rules: { id: string; explain: string; on: boolean; active: boolean }[]
+  state: 'off' | 'ok' | 'waiting' | 'problem'; text: string; at: number; closed: string; fresh: boolean; friends: number
+  rules: string[]
   sites: Site[]; repairs: { at: number; site: string }[]
 }
-/** Requests of the last days that would have been refused. passed: how many of them got a normal answer, which is worth a look. */
+/** Requests of the last 7 days that match the rules which are refused at once. passed: how many of them got a normal answer, which is worth a look. */
 export type Refusals = { since: number; total: number; passed: number; list: { rule: string; site: string; path: string; count: number; passed: number; last: number }[] }
 export type Change = { id: number; at: number; by: string; what: string }
 
@@ -163,7 +162,7 @@ export const ROUTES = {
     body: { type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$', description: 'For example 203.0.113.5 or 203.0.113.0/24' }, name: { type: 'string', maxLength: 80 } } },
   },
   disallow: { method: 'DELETE', path: '/v1/allowed/{id}', right: 'write', summary: 'Remove an allowed address', parameters: [{ ...ID, schema: { type: 'string', pattern: '^[0-9]{1,15}$' } }] },
-  rules: { method: 'GET', path: '/v1/rules', right: 'read', summary: 'All rules, with how often each matched in 24 hours', answer: list(object({ id: text, module: text, explain: text, action: text, original: text, limit: text, limits: list(text), alert: { type: 'boolean' }, today: number })) },
+  rules: { method: 'GET', path: '/v1/rules', right: 'read', summary: 'All rules, with how often each matched in 24 hours', answer: list(object({ id: text, module: text, explain: text, action: text, original: text, limit: text, limits: list(text), alert: { type: 'boolean' }, today: number, refused: { type: 'boolean' } })) },
   rule: {
     method: 'PATCH', path: '/v1/rules/{id}', right: 'write', summary: 'Change what a rule does', parameters: [ID],
     body: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } },
@@ -226,14 +225,10 @@ export const ROUTES = {
   addons: { method: 'GET', path: '/v1/addons', right: 'read', summary: 'Add-ons: programs that may change one part of the server. They are added only by a command on the server', answer: list(object({ name: text, title: text, description: text, state: text, version: text, text })) },
   nginx: { method: 'GET', path: '/v1/nginx', right: 'read', summary: 'What the add-on nginx does: refused attacks and private websites', answer: { type: 'object', properties: {}, additionalProperties: true } },
   setNginx: {
-    method: 'PATCH', path: '/v1/nginx', right: 'write', summary: 'Refuse clear attacks at the first request, and let new websites begin as private. Changes what is given',
-    body: { type: 'object', properties: { refuse: { type: 'boolean' }, fresh: { type: 'boolean' } } },
+    method: 'PATCH', path: '/v1/nginx', right: 'write', summary: 'Let new websites begin as private, or as public',
+    body: { type: 'object', required: ['fresh'], properties: { fresh: { type: 'boolean' } } },
   },
-  refuseRule: {
-    method: 'PATCH', path: '/v1/nginx/rules/{id}', right: 'write', summary: 'Refuse the attacks of this rule, or only count them', parameters: [ID],
-    body: { type: 'object', required: ['on'], properties: { on: { type: 'boolean' } } },
-  },
-  refusals: { method: 'GET', path: '/v1/nginx/refusals', right: 'read', summary: 'What would have been refused in the last 7 days', answer: object({ since: number, total: number, passed: number, list: list(object({ rule: text, site: text, path: text, count: number, passed: number, last: number })) }) },
+  refusals: { method: 'GET', path: '/v1/nginx/refusals', right: 'read', summary: 'Requests of the last 7 days that match the rules which are refused at once', answer: object({ since: number, total: number, passed: number, list: list(object({ rule: text, site: text, path: text, count: number, passed: number, last: number })) }) },
   site: {
     method: 'PATCH', path: '/v1/nginx/sites', right: 'write', summary: 'Make a website private or public. The name is the one from /v1/nginx',
     body: { type: 'object', required: ['name', 'private'], properties: { name: { type: 'string', pattern: '^[!-~]{0,253}$', maxLength: 253 }, private: { type: 'boolean' }, force: { type: 'boolean', description: 'Also if its visitors seem to come through a proxy' } } },

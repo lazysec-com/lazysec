@@ -350,12 +350,19 @@ export async function addAddon(name: string | undefined, sure: boolean): Promise
     await fetchAddon(a, r, folder)
     console.log('Its signature is valid.\n')
     for (const what of ['fits', 'preview'] as const) { const x = callAddon(a, what, VERSION); if (!x.ok) throw new Error(x.text.replace(/^Error: /, '')); if (x.text) console.log(`${x.text}\n`) }
+    // Which rules, and what they would have done. Only information. It reads the history as the user of the worker.
+    if (a.name === 'nginx') { const x = run(BIN, 'refused'); if (x.ok && x.text) console.log(`${x.text}\n`) }
     if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to add it without a question'); if (!yes('Change this, and add it?')) { console.log('Nothing was changed.'); return 1 } }
     if (!switchAddon(a, VERSION)) throw new Error(`It does not run. See: journalctl -u ${a.units[0]}`)
     used = true
     const s = addonState(a)
     if (s?.state !== 'ok') { console.log(`It is added, but has a problem: ${s?.text}`); return 1 }
-    console.log('It is added. Choose what it does in the interface: Servers, then your server, then Websites.')
+    // The worker sees it within some seconds, and says what is wanted.
+    const works = run('systemctl', 'is-active', '--quiet', 'lazysec-worker.service').ok, asked = () => (addonState(a)?.done ?? 0) > 0
+    for (let i = 0; works && i < 100 && !asked(); i++) await Bun.sleep(200)
+    const now = addonState(a)
+    if (now?.state !== 'ok') { console.log(`It is added, but has a problem: ${now?.text}`); return 1 }
+    console.log(`It is added${asked() ? ' and works' : '. It begins when lazysec-worker runs'}. In the interface, under your server: what is refused is under Rules, private websites are under Websites.`)
     return 0
   } finally { rmSync(folder, { recursive: true, force: true }); if (!used && !here.version) forgetAddon(a) }
 }

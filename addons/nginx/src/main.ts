@@ -15,7 +15,7 @@ const ASKED = '/var/lib/lazysec/nginx-asked', WISHES = '/var/lib/lazysec/nginx-w
 /** Programs that write the settings of Nginx themselves, and would remove the line. */
 const PANELS = [['/usr/local/cpanel', 'cPanel'], ['/usr/local/psa', 'Plesk'], ['/usr/local/hestia', 'Hestia'], ['/usr/local/CyberCP', 'CyberPanel'], ['/usr/local/directadmin', 'DirectAdmin'], ['/www/server/panel', 'aaPanel'], ['/home/clp', 'CloudPanel'], ['/usr/local/ispconfig', 'ISPConfig']] as const
 /** What is in force. Only root can change it, so a worker that lost its memory, or was taken over, opens nothing by leaving something out. */
-type Known = { format: 1; refuse: boolean; rules: string[]; except: Wish['except']; fresh: boolean; friends: string[]; sites: Record<string, boolean>; repairs: Result['repairs'] }
+type Known = { format: 1; rules: string[]; except: Wish['except']; fresh: boolean; friends: string[]; sites: Record<string, boolean>; repairs: Result['repairs'] }
 type Files = ReturnType<typeof settings>
 
 const save = (file: string, v: unknown, mode: number) => { writeFileSync(`${file}.new`, JSON.stringify(v) + '\n', { mode }); chmodSync(`${file}.new`, mode); renameSync(`${file}.new`, file) }
@@ -97,8 +97,8 @@ const usable = (name: string) => /^[\x21-\x7e]{0,253}$/.test(name)
 async function work(): Promise<boolean> {
   rmSync(ASKED, { force: true }) // first: whoever asks while this runs starts it again
   mkdirSync(OWN, { recursive: true, mode: 0o755 })
-  const last = readJson<Result>(STATE), known: Known = readJson<Known>(KNOWN) ?? { format: 1, refuse: false, rules: [], except: [], fresh: false, friends: [], sites: {}, repairs: [] }, first = !existsSync(KNOWN)
-  const result: Result = { format: 1, version: VERSION, at: Date.now(), done: last?.done ?? 0, state: 'ok', text: '', closed: '', refuse: known.refuse, rules: known.rules, friends: known.friends.length, fresh: known.fresh, sites: last?.sites ?? [], repairs: known.repairs }
+  const last = readJson<Result>(STATE), known: Known = readJson<Known>(KNOWN) ?? { format: 1, rules: [], except: [], fresh: false, friends: [], sites: {}, repairs: [] }, first = !existsSync(KNOWN)
+  const result: Result = { format: 1, version: VERSION, at: Date.now(), done: last?.done ?? 0, state: 'ok', text: '', closed: '', rules: known.rules, friends: known.friends.length, fresh: known.fresh, sites: last?.sites ?? [], repairs: known.repairs }
   try {
     const why = fits()
     if (why) throw new Error(why)
@@ -108,21 +108,21 @@ async function work(): Promise<boolean> {
     try { wish = readWish(readCarefully(WISHES)) } catch (e) { if ((e as { code?: string }).code !== 'ENOENT') wrong = (e as Error).message.startsWith('The wishes') ? (e as Error).message : 'The wishes of the worker cannot be read' }
     // Every website keeps what it has, until somebody says otherwise. New ones begin as the owner chose.
     const next: Known = { ...known, sites: { ...known.sites } }
-    if (wish) Object.assign(next, { refuse: wish.refuse, rules: wish.rules.filter(r => possible.some(x => x.id === r)), except: wish.except, fresh: wish.fresh, friends: wish.friends.map(f => cidr(f)!) })
+    if (wish) Object.assign(next, { rules: wish.rules.filter(r => possible.some(x => x.id === r)), except: wish.except, fresh: wish.fresh, friends: wish.friends.map(f => cidr(f)!) })
     for (const s of p.found.sites) if (usable(s.name) && (s.name in next.sites || Object.keys(next.sites).length < 2 * MOST.sites)) next.sites[s.name] = { private: true, public: false }[wish?.sites[s.name] as string] ?? next.sites[s.name] ?? (first ? false : next.fresh && !result.closed)
-    const closing = !result.closed, make = (sites: [string, boolean][]) => write({ refuse: next.refuse ? possible.filter(r => next.rules.includes(r.id)) : [], except: next.except, fresh: closing && next.fresh, friends: next.friends, sites: new Map(closing ? sites : []) })
+    const closing = !result.closed, make = (sites: [string, boolean][]) => write({ refuse: possible.filter(r => next.rules.includes(r.id)), except: next.except, fresh: closing && next.fresh, friends: next.friends, sites: new Map(closing ? sites : []) })
     const now = (f: string) => existsSync(f) ? readFileSync(f, 'latin1') : '', text = make(Object.entries(next.sites)), own = new Map(([[HTTP, text.http], [SERVER, text.server]] as const).filter(([f, t]) => now(f) !== t))
     // A line that was there and is gone. Only then somebody has to know.
     const lost = first ? [] : p.found.sites.filter(s => known.sites[s.name] !== undefined && last?.sites.some(x => x.name === s.name && x.ready) && s.blocks.some(b => p.next.has(b.file) && !line(b).good))
     // Did somebody choose something, or are there new rules? That a website was added is no reason to reload Nginx: until then, it is treated as new.
-    const meant = (k: Known) => JSON.stringify([k.refuse, k.rules, k.except, k.fresh, k.friends, Object.entries(k.sites).filter(([n]) => n in known.sites)]), asked = first || meant(known) !== meant(next) || make(Object.entries(next.sites).filter(([n]) => n in known.sites)).http !== now(HTTP)
+    const meant = (k: Known) => JSON.stringify([k.rules, k.except, k.fresh, k.friends, Object.entries(k.sites).filter(([n]) => n in known.sites)]), asked = first || meant(known) !== meant(next) || make(Object.entries(next.sites).filter(([n]) => n in known.sites)).http !== now(HTTP)
     if (own.size || p.next.size || asked) {
       // Somebody may be in the middle of changing these files. Then Nginx still has the old ones, and the line will be there when they reload it.
       await change(new Map([...own, ...p.next]), when => { const loaded = workers().since; return asked || [...p.next.keys()].some(f => (when.get(f) ?? 0) <= loaded + 100) })
     }
     next.repairs = [...known.repairs, ...lost.map(s => ({ at: Date.now(), site: s.name }))].slice(-20)
     save(KNOWN, next, 0o600)
-    Object.assign(result, { refuse: next.refuse, rules: next.rules, friends: next.friends.length, fresh: next.fresh, sites: describe(p, next, result.closed), repairs: next.repairs })
+    Object.assign(result, { rules: next.rules, friends: next.friends.length, fresh: next.fresh, sites: describe(p, next, result.closed), repairs: next.repairs })
     if (wish) result.done = wish.number
     const open = result.sites.filter(s => s.private && !s.ready)
     if (wrong) throw new Error(wrong)
@@ -130,7 +130,7 @@ async function work(): Promise<boolean> {
     if (open.length) throw new Error(`${open.map(s => s.name || '(no name)').slice(0, 5).join(', ')} should be private, but cannot be closed: ${open[0]!.problem}`)
   } catch (e) { result.state = 'problem'; result.text = (e as Error).message.slice(0, 500) }
   save(STATE, result, 0o644)
-  console.log(result.state === 'ok' ? `${result.sites.length} websites, ${result.sites.filter(s => s.private).length} private. Attacks are ${result.refuse ? '' : 'not '}refused.` : result.text)
+  console.log(result.state === 'ok' ? `${result.sites.length} websites, ${result.sites.filter(s => s.private).length} private. ${result.rules.length} rules are refused at once.` : result.text)
   return result.state === 'ok'
 }
 
@@ -145,7 +145,7 @@ function preview(): void {
   for (const [f] of shown) console.log(`  ${f}  ${edits(p.files, p.found, true).get(f)!.filter(e => e.text).map(e => e.text.trim()).filter((t, i, l) => l.indexOf(t) === i).join('  ')}`)
   if (all.length > shown.length) console.log(`  and ${all.length - shown.length} more files`)
   for (const [f, why] of p.blocked) console.log(`  ${f}  stays as it is: ${why}`)
-  console.log(`\nWebsites that you add later get the same line. Nothing is refused and no website is private until you choose that.`)
+  console.log(`\nWebsites that you add later get the same line. No website is private until you choose that.`)
   const no = closed()
   if (no) console.log(`\nWebsites cannot be made private here. ${no}.`)
 }

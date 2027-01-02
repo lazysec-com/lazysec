@@ -1,11 +1,11 @@
 import { DatePipe } from '@angular/common'
-import { Component, computed, effect, type ElementRef, input, output, signal, viewChild } from '@angular/core'
+import { Component, computed, effect, type ElementRef, inject, input, output, signal, viewChild } from '@angular/core'
 import { HlmBadge } from '@spartan-ng/helm/badge'
 import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { get, send, type Nginx, type Refusals, type Site } from './api.ts'
 import { Sort, sorted, type Columns, type Order } from './parts.ts'
-import { say } from './stores.ts'
+import { Meanings, say } from './stores.ts'
 
 /** What the add-on nginx does on one server. */
 @Component({
@@ -14,22 +14,17 @@ import { say } from './stores.ts'
     @if (data(); as d) {
       @if (d.state === 'off') {
         <div class="rounded-xl border bg-card px-4 py-4 text-sm"><p class="font-medium">Nginx protection is not added on this server</p>
-          <p class="mt-1">It refuses clear attacks at the first request, and lets you make websites private: only addresses that you choose can open them.</p>
+          <p class="mt-1">It refuses clear attacks at the first request, as you set them under Rules, and lets you make websites private: only addresses that you choose can open them.</p>
           <p class="mt-2 text-muted-foreground">You can only add it there, because it changes the settings of Nginx. It shows what changes and asks first:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker addon add nginx</code></div>
       } @else {
         @if (d.state === 'problem') { <p role="alert" class="mb-4 rounded-lg border border-destructive px-3 py-2.5 text-sm break-words text-destructive">{{ d.text }}</p> }
         @if (d.state === 'waiting') { <p role="status" class="mb-4 rounded-lg bg-muted px-3 py-2.5 text-sm">Nginx is being changed…</p> }
-        <section class="mb-6 text-sm" aria-labelledby="refuse-title">
-          <div class="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3"><div class="min-w-56 flex-1"><h2 id="refuse-title" class="flex items-center gap-2 font-medium">Refuse clear attacks <span hlmBadge [variant]="d.refuse ? 'secondary' : 'outline'">{{ d.refuse ? 'on' : 'off' }}</span></h2>
-              <p class="mt-0.5 text-muted-foreground">{{ d.refuse ? 'They get “403” at the first request, from every address. Who goes on is still blocked.' : 'Now Nginx still answers an attacker until it is blocked. First look at what would have been refused.' }}</p></div>
-            <button hlmBtn variant="outline" size="sm" [disabled]="busy()" (click)="look()">{{ past() ? 'Hide' : 'Last 7 days' }}</button>
-            @if (may()) { <button hlmBtn size="sm" [variant]="d.refuse ? 'outline' : 'default'" [disabled]="busy()" (click)="change('nginx', { refuse: !d.refuse }, d.refuse ? 'Attacks are no longer refused.' : 'Clear attacks are refused from now on.')">{{ d.refuse ? 'Turn off' : 'Turn on' }}</button> }</div>
+        <section class="mb-6 text-sm" aria-label="Refused attacks">
+          <div class="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3"><p class="min-w-56 flex-1">{{ d.rules.length || 'No' }} {{ d.rules.length === 1 ? 'rule is' : 'rules are' }} refused at once. <span class="text-muted-foreground">Change them under Rules.</span></p>
+            @if (d.rules.length) { <button hlmBtn variant="outline" size="sm" [disabled]="busy()" (click)="look()">{{ past() ? 'Hide' : 'Last 7 days' }}</button> }</div>
           @if (past(); as p) { <div class="mt-3 rounded-xl border bg-card px-4 py-3">
-            <p>{{ p.total }} requests in 7 days {{ d.refuse ? 'match these rules' : 'would have been refused' }}. {{ p.passed ? p.passed + ' of them got a normal answer: look if one of these is no attack.' : 'None of them got a normal answer.' }}</p>
+            <p>{{ p.total }} requests matched in 7 days. {{ p.passed ? p.passed + ' of them got a normal answer, before they were refused. If one is no attack, press “Not an attack?” next to it in the Monitor.' : 'None of them got a normal answer.' }}</p>
             <ul class="mt-2 divide-y">@for (g of p.list.slice(0, 30); track $index) { <li class="flex items-baseline gap-3 py-1.5"><span class="min-w-0 flex-1 break-all"><span class="font-mono">{{ g.site }}{{ g.path }}</span><span class="block text-xs text-muted-foreground">{{ name(g.rule) }}</span></span><span class="text-right whitespace-nowrap">{{ g.count }}×@if (g.passed) { <span class="block text-xs text-destructive">{{ g.passed }} answered</span> }</span></li> }</ul></div> }
-          <details class="mt-3 rounded-xl border bg-card px-4 py-3"><summary class="cursor-pointer">Which attacks: {{ active() }} of {{ d.rules.length }}</summary>
-            <ul class="mt-2 divide-y">@for (r of d.rules; track r.id) { <li class="flex items-center gap-3 py-2"><div class="min-w-0 flex-1"><p class="break-words">{{ r.explain }}</p>@if (!r.active) { <p class="text-xs text-muted-foreground">Not refused, because this rule only watches or is off. See Rules.</p> }</div>
-              @if (may() && r.active) { <button hlmBtn size="sm" variant="ghost" [disabled]="busy()" [attr.aria-pressed]="r.on" (click)="change('refuserule', { id: r.id, on: !r.on }, r.on ? 'This attack is only counted now.' : 'This attack is included again.')">{{ r.on ? 'Leave out' : 'Include' }}</button> }</li> }</ul></details>
         </section>
         <section class="text-sm" aria-labelledby="sites-title">
           <div class="mb-3 flex flex-wrap items-center gap-3"><div class="min-w-56 flex-1"><h2 id="sites-title" class="font-medium">Websites</h2>
@@ -55,16 +50,16 @@ import { say } from './stores.ts'
 })
 export class Websites {
   readonly server = input.required<string>(); readonly may = input(false); readonly done = output<string>(); readonly failed = output<string>()
-  private sure = viewChild.required<ElementRef<HTMLDialogElement>>('sure');
+  private meanings = inject(Meanings); private sure = viewChild.required<ElementRef<HTMLDialogElement>>('sure');
   protected data = signal<Nginx | undefined>(undefined); protected past = signal<Refusals | undefined>(undefined); protected busy = signal(false); protected chosen = signal<Site | undefined>(undefined); protected proxy = signal('')
   protected words = signal(''); protected order = signal<Order>({ by: 'name', down: false }); protected COLUMNS: Columns = [[['name', 'Website'], ['private', 'Private']]]
-  protected active = computed(() => this.data()!.rules.filter(r => r.on && r.active).length); protected closed = computed(() => this.data()!.sites.filter(s => s.private).length)
+  protected closed = computed(() => this.data()!.sites.filter(s => s.private).length)
   protected shown = computed(() => { const w = this.words().trim().toLowerCase(); return sorted(this.data()!.sites.filter(s => !w || s.names.some(n => n.includes(w))), (s, by) => by === 'private' ? Number(s.private) : s.name, this.order()) })
   constructor() {
     effect(() => { this.server(); this.past.set(undefined); void this.load() })
     effect(stop => { if (this.data()?.state === 'waiting') { const t = setTimeout(() => void this.load(), 2000); stop(() => clearTimeout(t)) } })
   }
-  protected name(rule: string) { return this.data()?.rules.find(r => r.id === rule)?.explain ?? rule }
+  protected name(rule: string) { return this.meanings.rules()[this.server()]?.[rule]?.explain ?? rule }
   private async load() { const id = this.server(); try { const d = await get<Nginx>(`/api/servers/${id}/nginx`); if (id === this.server()) this.data.set(d) } catch (e) { this.failed.emit(say(e)) } }
   protected async look() {
     if (this.past()) return this.past.set(undefined)

@@ -73,10 +73,10 @@ describe('the text for Nginx', () => {
 })
 
 describe('the wishes of the worker', () => {
-  const good = { format: 1, number: 5, refuse: true, rules: ['web-env'], except: [{ rule: 'web-env', site: 'a.example.com' }], sites: { 'a.example.com': 'private' }, fresh: false, friends: ['192.0.2.1', '192.0.2.77/24', '2001:DB8:0::1/48', '192.0.2.1'] }
+  const good = { format: 1, number: 5, rules: ['web-env'], except: [{ rule: 'web-env', site: 'a.example.com' }], sites: { 'a.example.com': 'private' }, fresh: false, friends: ['192.0.2.1', '192.0.2.77/24', '2001:DB8:0::1/48', '192.0.2.1'] }
   test('good ones are read, and addresses are written in one way', () => { expect(readWish(JSON.stringify(good)).friends).toEqual(['192.0.2.1', '192.0.2.0/24', '2001:db8::/48']) })
   test('anything else is refused as a whole, and never repeated', () => {
-    const bad: [string, unknown][] = [['format', 2], ['number', -1], ['number', '5'], ['refuse', 'yes'], ['rules', ['a b']], ['rules', ['../x']], ['rules', 'web-env'], ['except', [null]], ['except', [{ rule: 'x', site: 'a\nb' }]], ['sites', { 'a b': 'private' }], ['sites', { a: 'open' }], ['sites', []], ['fresh', 1],
+    const bad: [string, unknown][] = [['format', 2], ['number', -1], ['number', '5'], ['rules', ['a b']], ['rules', ['../x']], ['rules', 'web-env'], ['except', [null]], ['except', [{ rule: 'x', site: 'a\nb' }]], ['sites', { 'a b': 'private' }], ['sites', { a: 'open' }], ['sites', []], ['fresh', 1],
       ['friends', ['0.0.0.0/0']], ['friends', ['::/0']], ['friends', ['10.0.0.0/7']], ['friends', ['192.0.2.1 1; } evil {']], ['friends', ['example.com']], ['friends', [5]], ['friends', Array(2001).fill('192.0.2.1')]]
     for (const [k, v] of bad) { let text = ''; try { readWish(JSON.stringify({ ...good, [k]: v })) } catch (e) { text = (e as Error).message } expect(text).toBe(`The wishes of the worker are not valid (${k})`) }
     for (const t of ['', 'secret', '[]', 'null', '5']) expect(() => readWish(t)).toThrow(/^The wishes of the worker are not valid/)

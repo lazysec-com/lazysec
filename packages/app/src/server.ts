@@ -239,8 +239,8 @@ export class App {
       if (method === 'GET' && what === 'refusals') return same(cleanRefusals)('/v1/nginx/refusals', 'GET', undefined, 30000)
       if (method === 'GET' && clean) { const list = await ask(link.server, `/v1/${what}`); return Response.json((Array.isArray(list) ? list : []).slice(0, 1000).map(clean)) }
       if (method === 'POST') switch (what) {
-        case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }) }
-        case 'module': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/modules/${b.id}`, 'PATCH', { on: b.on }) }
+        case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }, 15000) }
+        case 'module': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/modules/${b.id}`, 'PATCH', { on: b.on }, 15000) }
         case 'limit': { const b = await body({ type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: { type: 'integer', minimum: 1, maximum: 10000 }, within: { type: 'integer', minimum: 10, maximum: 86400 }, hours: HOURS, suspect: COUNT } }), { id, ...rest } = b; return go(`/v1/limits/${id}`, 'PATCH', rest) }
         case 'preview': { const b = await body({ type: 'object', properties: { limits: { type: 'array', items: { type: 'object', required: ['id', 'count', 'within'], properties: { id: NAME_OF, count: COUNT, within: { type: 'integer', minimum: 10, maximum: 86400 }, hours: HOURS, suspect: COUNT } } } } }); return same(cleanPreview)('/v1/preview', 'POST', b, 120000) }
         case 'score': { const b = await body({ type: 'object', required: ['ip'], properties: { ip: IP } }); return same(cleanScore)(`/v1/lookup/${encodeURIComponent(b.ip)}/score`, 'POST') }
@@ -252,11 +252,10 @@ export class App {
         case 'abuse': { const b = await body(ABUSE); return go('/v1/abuse', 'PATCH', b) }
         case 'allow': { const b = await body({ type: 'object', required: ['ip', 'name'], properties: { ip: { type: 'string', pattern: '^[0-9a-fA-F.:]{2,45}(/[0-9]{1,3})?$' }, name: { type: 'string', maxLength: 80 } } }); return go('/v1/allowed', 'POST', { ip: b.ip, name: b.name }) }
         case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }
-        case 'except': { const b = await body({ type: 'object', required: ['rule', 'site'], properties: { rule: NAME_OF, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$' } } }); return go('/v1/exceptions', 'POST', { rule: b.rule, site: b.site }) }
-        case 'endexception': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/exceptions/${b.id}`, 'DELETE') }
+        case 'except': { const b = await body({ type: 'object', required: ['rule', 'site'], properties: { rule: NAME_OF, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$' } } }); return go('/v1/exceptions', 'POST', { rule: b.rule, site: b.site }, 15000) }
+        case 'endexception': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/exceptions/${b.id}`, 'DELETE', undefined, 15000) }
         // The worker answers when Nginx really does it, which can take some seconds.
-        case 'nginx': { const b = await body({ type: 'object', properties: { refuse: { type: 'boolean' }, fresh: { type: 'boolean' } } }); return go('/v1/nginx', 'PATCH', b, 15000) }
-        case 'refuserule': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/nginx/rules/${b.id}`, 'PATCH', { on: b.on }, 15000) }
+        case 'nginx': { const b = await body({ type: 'object', required: ['fresh'], properties: { fresh: { type: 'boolean' } } }); return go('/v1/nginx', 'PATCH', b, 15000) }
         case 'site': { const b = await body({ type: 'object', required: ['name', 'private'], properties: { name: { type: 'string', pattern: '^[!-~]{0,253}$', maxLength: 253 }, private: { type: 'boolean' }, force: { type: 'boolean' } } }); return go('/v1/nginx/sites', 'PATCH', b, 15000) }
         case 'mayopen': { const b = await body({ type: 'object', required: ['id', 'private'], properties: { id: { type: 'integer' }, private: { type: 'boolean' }, host: { type: 'boolean' } } }); return go(`/v1/${b.host ? 'names' : 'allowed'}/${b.id}`, 'PATCH', { private: b.private }, 15000) }
         case 'update': return go('/v1/update', 'POST')

@@ -8,8 +8,7 @@ export type Wish = {
   format: 1
   /** The add-on sends it back in `done`. */
   number: number
-  refuse: boolean
-  /** Rules whose attacks are refused. */
+  /** Rules whose attacks are refused at once: those that are set to block. */
   rules: string[]
   /** Not refused on this website. */
   except: { rule: string; site: string }[]
@@ -35,7 +34,7 @@ export type Result = {
   format: 1; version: string; at: number; done: number; state: 'ok' | 'problem'; text: string
   /** Why websites cannot be made private on this server, or ''. */
   closed: string
-  refuse: boolean; rules: string[]; friends: number; fresh: boolean; sites: SiteState[]
+  rules: string[]; friends: number; fresh: boolean; sites: SiteState[]
   /** When the line had disappeared from a website, and was put back. */
   repairs: { at: number; site: string }[]
 }
@@ -82,5 +81,5 @@ export function readWish(text: string): Wish {
   if (typeof named !== 'object' || !named || Array.isArray(named)) return no('sites')
   const entries = Object.entries(named as Record<string, unknown>)
   if (entries.length > MOST.sites || entries.some(([k, x]) => !SITE.test(k) || (x !== 'private' && x !== 'public'))) no('sites')
-  return { format: 1, number: v.number as number, refuse: flag('refuse'), rules, except, sites: Object.fromEntries(entries) as Wish['sites'], fresh: flag('fresh'), friends }
+  return { format: 1, number: v.number as number, rules, except, sites: Object.fromEntries(entries) as Wish['sites'], fresh: flag('fresh'), friends }
 }

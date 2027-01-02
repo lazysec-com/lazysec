@@ -143,13 +143,13 @@ sudo lazysec-worker allow home.example.com home   # never block the address of t
 
 ### Refuse attacks in Nginx, and private websites
 
-An optional add-on can also change the settings of Nginx. It refuses clear attacks such as `/.env` at the first request, and makes websites private, so that only addresses you choose can open them. It is a separate program, and you can only add it on the server:
+An optional add-on can also change the settings of Nginx. It refuses clear attacks such as `/.env` at the first request, by the same rules as above, and can make websites private, so that only addresses you choose can open them. It is a separate program, and you can only add it on the server:
 
 ```
 sudo lazysec-worker addon add nginx               # shows what changes and asks; "remove" undoes it
 ```
 
-Then choose what it does in the interface, under your server, **Websites**. Read [what it does and changes](docs/nginx.md), [how add-ons work](docs/add-ons.md), or [how to build one](addons/README.md).
+Rules that are set to **Block** are then refused at once where that is possible. Private websites are in the interface under your server, **Websites**. Read [what it does and changes](docs/nginx.md), [how add-ons work](docs/add-ons.md), or [how to build one](addons/README.md).
 
 ### AbuseIPDB
 

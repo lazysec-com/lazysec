@@ -40,7 +40,7 @@ function use(a: Addon, version: string) {
   must('systemctl', 'daemon-reload')
 }
 /** What it wrote about its last run. */
-export function addonState(a: Addon): { version: string; at: number; state: string; text: string } | undefined { try { return JSON.parse(readFileSync(a.state, 'utf8')) } catch { return undefined } }
+export function addonState(a: Addon): { version: string; at: number; state: string; text: string; done?: number } | undefined { try { return JSON.parse(readFileSync(a.state, 'utf8')) } catch { return undefined } }
 function works(a: Addon, version: string): boolean {
   const since = Date.now()
   run('systemctl', 'reset-failed', ...a.units)
