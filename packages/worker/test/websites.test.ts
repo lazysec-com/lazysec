@@ -79,6 +79,10 @@ describe('what the add-on believes', () => {
 })
 
 describe('the answers', () => {
+  test('an add-on that was removed and added again at once is told everything again', () => {
+    const { addon, store, w } = make(); w.sync(1000); const before = addon.wish().number
+    forgetWebsites(store, addon.folder); w.sync(2000); expect(addon.wish().number).toBeGreaterThan(before)
+  })
   test('without the add-on they say how to add it, and nothing is written', async () => {
     const { addon, call, folder } = make(); addon.here = false
     expect((await call('/v1/nginx')).state).toBe('off'); for (const [p, b] of [['/v1/nginx', { fresh: true }], ['/v1/nginx/sites', { name: 'team.example.com', private: true }]] as const) expect(await call(p, b)).toMatchObject({ status: 409, error: expect.stringContaining('addon add nginx') })

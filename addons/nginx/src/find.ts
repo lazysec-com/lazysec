@@ -76,13 +76,16 @@ export function line(b: Block): { good: Item | undefined; bad: Item[] } {
   }
   return { good, bad }
 }
-/** Directly after `{`, but behind an include that only refuses: another program may insist on being the first. */
+/** True for what neither answers a visitor nor changes the request. */
+const harmless = (items: Item[]) => items.every(i => !i.path.length && !i.s.block && ['allow', 'deny', 'access_log', 'error_log'].includes(word(i.s)))
+/** Directly after `{`, but behind an include that only refuses: another program may insist on being the first. Before that one, it may have other lines. */
 function place(b: Block): number {
   let at = b.start
   for (let n = 0; n < b.items.length;) {
-    const i = b.items[n]!
-    if (i.file !== b.file || word(i.s) !== 'include' || ours(i.s, SERVER) || !refuses(b.items.slice(n + 1, n + 1 + i.brings))) break
-    at = i.s.end + 1; n += 1 + i.brings
+    const i = b.items[n]!, brought = b.items.slice(n + 1, n + 1 + i.brings)
+    if (i.file !== b.file || word(i.s) !== 'include' || ours(i.s, SERVER)) break
+    if (refuses(brought)) at = i.s.end + 1; else if (!harmless(brought)) break
+    n += 1 + i.brings
   }
   return at
 }

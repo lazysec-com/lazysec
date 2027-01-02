@@ -39,11 +39,14 @@ describe('the line in each website', () => {
   })
 
   test('something that could answer a visitor before the line makes it move to the front; what only refuses may stay before it', () => {
-    const http = `http { include ${HTTP}; include s; }`, one = (s: string) => change({ [MAIN]: http, '/etc/nginx/s': s, '/etc/nginx/guard': 'if ($bad) { return 403; }\n', '/etc/nginx/mixed': 'if ($bad) { return 403; }\nif ($x) { return 200 "hi"; }\n' })['/etc/nginx/s']
+    const http = `http { include ${HTTP}; include s; }`, one = (s: string) => change({ [MAIN]: http, '/etc/nginx/s': s, '/etc/nginx/guard': 'if ($bad) { return 403; }\n', '/etc/nginx/list': 'allow all;\n', '/etc/nginx/logs': 'access_log /x;', '/etc/nginx/mixed': 'if ($bad) { return 403; }\nif ($x) { return 200 "hi"; }\n' })['/etc/nginx/s']
     const l = `include ${SERVER};`
     for (const before of ['return 200 "x";', 'rewrite ^ /x last;', 'if ($host = x) { return 301 /; }', 'if ($a) { proxy_pass http://x; }', 'include mixed;', 'break;']) expect(one(`server { ${before} ${l} }`)).toBe(`server { ${l} ${before} }`)
     for (const before of ['include guard;', 'if ($bad) { return 444; }', 'listen 80; set $a 1;', 'location / { return 200; }']) expect(one(`server { ${before} ${l} }`)).toBe(`server { ${before} ${l} }`)
     expect(one('server {\n  include guard;\n  listen 80;\n}\n')).toBe(`server {\n  include guard;\n    ${l}\n  listen 80;\n}\n`)
+    // Another program may have other lines before the one that refuses. That one must stay the first that decides.
+    expect(one('server { include list; include guard; include logs; listen 80; }')).toBe(`server { include list; include guard; ${l} include logs; listen 80; }`); expect(one('server { include list; include mixed; include guard; }')).toBe(`server { ${l} include list; include mixed; include guard; }`)
+    expect(one('server { include list; listen 80; }')).toBe(`server { ${l} include list; listen 80; }`)
     expect(one(`server { ${l} ${l} }`)).toBe(`server { ${l} }`); expect(one(`server { location / { ${l} } }`)).toBe(`server { ${l} location / { ${l} } }`)
   })
 

@@ -6,9 +6,10 @@ import { VERSION } from '../../../packages/worker/src/build.ts'
 import { LIB, newestModules } from '../../../packages/worker/src/installed.ts'
 import { loadAll } from '../../../packages/worker/src/modules.ts'
 import { cidr, MOST, readCarefully, readWish, refusables, type Result, type SiteState, type Wish } from '../../../packages/worker/src/nginx-exchange.ts'
-import { foreign, mistake, NGINX, runs, settings, write as replace } from '../../../packages/worker/src/nginx-text.ts'
+import { foreign, mistake, NGINX, runs, settings } from '../../../packages/worker/src/nginx-text.ts'
 import { needRoot, run } from '../../../packages/worker/src/system.ts'
 import { apply, edits, find, FOLDER, HTTP, line, SERVER, type Found } from './find.ts'
+import { Moved, Writing } from './put.ts'
 import { write } from './text.ts'
 
 const ASKED = '/var/lib/lazysec/nginx-asked', WISHES = '/var/lib/lazysec/nginx-wishes.json', OWN = '/var/lib/lazysec-nginx', KNOWN = `${OWN}/known.json`, STATE = `${OWN}/state.json`, BEFORE = `${OWN}/before`
@@ -54,32 +55,27 @@ const closed = (): string => {
   return panel ? `${panel[1]} writes the settings of Nginx on this server and could remove the protection of a private website` : / --without-http_geo_module/.test(run(NGINX, '-V').text) ? 'This Nginx cannot tell networks apart (its part "geo" is missing). On Ubuntu and Debian: sudo apt install nginx-core' : ''
 }
 
-type Plan = { files: Files; found: Found; next: Map<string, string>; blocked: Map<string, string> }
+type Plan = { files: Files; found: Found; read: Map<string, string>; next: Map<string, string>; blocked: Map<string, string> }
 /** What the files of the websites become. Files that are not root's alone are left as they are. */
 function plan(on: boolean): Plan {
-  const files = settings(), found = find(files, hostname()), blocked = new Map<string, string>(), next = new Map<string, string>()
+  const files = settings(), found = find(files, hostname()), blocked = new Map<string, string>(), next = new Map<string, string>(), read = new Map<string, string>()
   for (const [file, list] of edits(files, found, on)) {
     const why = foreign(file)
-    if (why) blocked.set(file, why); else next.set(file, apply([...files.values()].find(f => f.real === file)!.text, list))
+    if (why) { blocked.set(file, why); continue }
+    const { text } = [...files.values()].find(f => f.real === file)!
+    read.set(file, text); next.set(file, apply(text, list))
   }
   if (blocked.has(found.http.file)) throw new Error(`${found.http.file} cannot be changed: ${blocked.get(found.http.file)}`)
-  return { files, found, next, blocked }
+  return { files, found, read, next, blocked }
 }
 /** Writes, lets Nginx check it, and reloads it if that is needed now. Anything that goes wrong brings everything back. */
-async function change(next: Map<string, string>, needed: (when: Map<string, number>) => boolean): Promise<void> {
-  const old = new Map<string, string | undefined>(), when = new Map<string, number>()
+async function change(next: Map<string, string>, read: Map<string, string>, needed: (when: Map<string, number>) => boolean): Promise<void> {
+  const when = new Map([...read.keys()].filter(f => existsSync(f)).map(f => [f, statSync(f).mtimeMs]))
   mkdirSync(FOLDER, { recursive: true, mode: 0o700 })
-  for (const f of next.keys()) { const there = existsSync(f); old.set(f, there ? readFileSync(f, 'latin1') : undefined); if (there) when.set(f, statSync(f).mtimeMs) }
+  const files = new Writing(next, read), back = (why: string) => { files.back(); return new Error(`Nginx did not accept the change, so everything is as it was: ${why}`) }
   rmSync(BEFORE, { recursive: true, force: true }); mkdirSync(BEFORE, { recursive: true, mode: 0o700 })
-  for (const [f, text] of old) if (text !== undefined) writeFileSync(join(BEFORE, f.slice(1).replaceAll('/', '_')), text, { encoding: 'latin1', mode: 0o600 })
-  const put = (f: string, text: string) => { if (existsSync(f)) replace(f, text); else writeFileSync(f, text, { encoding: 'latin1', mode: 0o600 }) }
-  // The own files first: a line must never point to nothing.
-  const order = (a: string, b: string) => Number(b.startsWith(FOLDER)) - Number(a.startsWith(FOLDER))
-  const back = (why: string) => {
-    for (const f of [...old.keys()].sort((a, b) => order(b, a))) { const text = old.get(f); if (text === undefined) rmSync(f, { force: true }); else put(f, text) }
-    return new Error(`Nginx did not accept the change, so everything is as it was: ${why}`)
-  }
-  try { for (const f of [...next.keys()].sort(order)) put(f, next.get(f)!) } catch (e) { throw back((e as Error).message) }
+  for (const [f, text] of files.old) if (text !== undefined) writeFileSync(join(BEFORE, f.slice(1).replaceAll('/', '_')), text, { encoding: 'latin1', mode: 0o600 })
+  try { files.write() } catch (e) { const why = back((e as Error).message); throw e instanceof Moved ? e : why }
   const test = run(NGINX, '-t')
   if (!test.ok) throw back(mistake(test.text) ?? test.text.slice(0, 300))
   if (!needed(when)) return
@@ -93,8 +89,8 @@ const describe = (p: Plan, known: Known, no: string): SiteState[] => p.found.sit
 })
 const usable = (name: string) => /^[\x21-\x7e]{0,253}$/.test(name)
 
-/** What the service does, whenever the worker asks, files change, or five minutes passed. */
-async function work(): Promise<boolean> {
+/** What the service does, whenever the worker asks, files change, or five minutes passed. True if it should look once more. */
+async function work(final: boolean): Promise<boolean> {
   rmSync(ASKED, { force: true }) // first: whoever asks while this runs starts it again
   mkdirSync(OWN, { recursive: true, mode: 0o755 })
   const last = readJson<Result>(STATE), known: Known = readJson<Known>(KNOWN) ?? { format: 1, rules: [], except: [], fresh: false, friends: [], sites: {}, repairs: [] }, first = !existsSync(KNOWN)
@@ -118,7 +114,7 @@ async function work(): Promise<boolean> {
     const meant = (k: Known) => JSON.stringify([k.rules, k.except, k.fresh, k.friends, Object.entries(k.sites).filter(([n]) => n in known.sites)]), asked = first || meant(known) !== meant(next) || make(Object.entries(next.sites).filter(([n]) => n in known.sites)).http !== now(HTTP)
     if (own.size || p.next.size || asked) {
       // Somebody may be in the middle of changing these files. Then Nginx still has the old ones, and the line will be there when they reload it.
-      await change(new Map([...own, ...p.next]), when => { const loaded = workers().since; return asked || [...p.next.keys()].some(f => (when.get(f) ?? 0) <= loaded + 100) })
+      await change(new Map([...own, ...p.next]), p.read, when => { const loaded = workers().since; return asked || [...p.next.keys()].some(f => (when.get(f) ?? 0) <= loaded + 100) })
     }
     next.repairs = [...known.repairs, ...lost.map(s => ({ at: Date.now(), site: s.name }))].slice(-20)
     save(KNOWN, next, 0o600)
@@ -128,10 +124,10 @@ async function work(): Promise<boolean> {
     if (wrong) throw new Error(wrong)
     if (result.closed && Object.values(next.sites).includes(true)) throw new Error(`Private websites are open: ${result.closed}`)
     if (open.length) throw new Error(`${open.map(s => s.name || '(no name)').slice(0, 5).join(', ')} should be private, but cannot be closed: ${open[0]!.problem}`)
-  } catch (e) { result.state = 'problem'; result.text = (e as Error).message.slice(0, 500) }
+  } catch (e) { if (!final && (e instanceof Moved || (e as { code?: string }).code === 'ENOENT')) return true; result.state = 'problem'; result.text = (e as Error).message.slice(0, 500) }
   save(STATE, result, 0o644)
   console.log(result.state === 'ok' ? `${result.sites.length} websites, ${result.sites.filter(s => s.private).length} private. ${result.rules.length} rules are refused at once.` : result.text)
-  return result.state === 'ok'
+  return result.state === 'ok' && again()
 }
 
 /** systemd does not watch the files while this runs. So look once more at the end; what still slips through is found by the timer. */
@@ -153,9 +149,9 @@ function preview(): void {
 function opens(): string[] { const k = readJson<Known>(KNOWN); return k ? Object.entries(k.sites).filter(([, p]) => p).map(([n]) => n || '(no name)') : [] }
 async function remove(): Promise<void> {
   if (!existsSync(NGINX)) { rmSync(OWN, { recursive: true, force: true }); console.log('Nginx is not here any more, so there is nothing to undo.'); return }
-  const { next, blocked } = plan(false)
+  const { read, next, blocked } = plan(false)
   if (blocked.size) throw new Error(`Take the line "include ${SERVER};" out of ${[...blocked.keys()].join(', ')} yourself first, then try again. lazysec does not change it: ${[...blocked.values()][0]}`)
-  if (next.size) await change(next, () => true)
+  if (next.size) await change(next, read, () => true)
   rmSync(FOLDER, { recursive: true, force: true }); rmSync(OWN, { recursive: true, force: true })
   console.log('The settings of Nginx are as they were before.')
 }
@@ -165,7 +161,7 @@ try {
     case 'version': console.log(VERSION); break
     case 'fits': { needRoot(); const why = fits(); if (why) { console.log(why); process.exit(1) } settings(); break }
     case 'preview': needRoot(); preview(); break
-    case 'run': { needRoot(); for (let i = 0; i < 4 && await work() && again(); i++); break }
+    case 'run': { needRoot(); for (let i = 0; i < 4 && await work(i === 3); i++); break }
     case 'opens': needRoot(); for (const s of opens()) console.log(s); break
     case 'remove': needRoot(); await remove(); break
     default: throw new Error('This belongs to lazysec-worker. See: sudo lazysec-worker addon list')

@@ -62,9 +62,13 @@ export function switchAddon(a: Addon, version: string): boolean {
 }
 /** It takes back what it changed first. Only if that worked, it goes too. */
 export function dropAddon(a: Addon): string {
+  // A run that ends now starts its watcher again, and that would put everything back while it is being removed. So what watches goes first, and then nothing can start it.
   run('systemctl', 'disable', '--now', ...starters(a)); run('systemctl', 'stop', service(a))
+  for (const u of starters(a)) rmSync(join(SYSTEMD, u), { force: true })
+  run('systemctl', 'daemon-reload')
+  for (const u of [...starters(a), service(a)]) run('systemctl', 'stop', u)
   const r = callAddon(a, 'remove')
-  if (!r.ok) { run('systemctl', 'enable', '--now', ...starters(a)); throw new Error(r.text.replace(/^Error: /, '')) }
+  if (!r.ok) { use(a, installedAddon(a.name)!); run('systemctl', 'enable', '--now', ...starters(a)); throw new Error(r.text.replace(/^Error: /, '')) }
   forgetAddon(a)
   return r.text
 }

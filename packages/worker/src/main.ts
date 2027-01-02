@@ -304,13 +304,13 @@ async function main(args: string[]): Promise<number> {
       try {
         if (!websites.here) throw new Error('This needs the add-on nginx: sudo lazysec-worker addon add nginx')
         if (command === 'site') {
-          const s = f.sites.find(s => s.name === third || s.names.includes(third ?? ''))
+          const s = f.sites.find(s => (s.name || '(no name)') === third || s.names.includes(third ?? ''))
           if ((second !== 'private' && second !== 'public') || !third) throw new Error('Usage: lazysec-worker site private|public NAME')
           if (!s) throw new Error(`There is no website ${third}. See: sudo lazysec-worker sites`)
           if (second === 'private' && (f.closed || s.problem)) throw new Error(`It cannot be made private: ${f.closed || s.problem}`)
           if (second === 'private' && !f.friends) throw new Error('Nobody could open it. First: sudo lazysec-worker allow IP NAME --private')
-          websites.setSite(s.name, second === 'private'); store.changed('the server', `website ${s.name} is ${second}`, Date.now())
-          console.log(`${s.name} becomes ${second} in a few seconds. Look: sudo lazysec-worker sites`)
+          websites.setSite(s.name, second === 'private'); store.changed('the server', `website ${s.name || '(no name)'} is ${second}`, Date.now())
+          console.log(`${s.name || '(no name)'} becomes ${second} in a few seconds. Look: sudo lazysec-worker sites`)
           return 0
         }
         if (second === 'new') {

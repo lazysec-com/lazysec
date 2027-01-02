@@ -1,5 +1,5 @@
 /** What the owner wants from the add-on nginx, and what it says back. The worker itself cannot change Nginx. */
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Nginx, Refusals } from '@lazysec/api'
 import { ADDONS, installedAddon } from './addons.ts'
@@ -45,7 +45,8 @@ export class Websites {
     const wish = JSON.stringify(this.wish()), r = this.result()
     for (const x of r?.repairs ?? []) if (x.at > this.seen) { if (this.seen) this.store.changed('the add-on nginx', `put its line back into the settings of ${String(x.site).slice(0, 253) || 'a website without a name'}, where it was missing`, now); this.seen = x.at }
     this.seen ||= 1
-    if (wish === this.sent && !(r && r.done < this.number && now - this.number > 60000)) return false
+    // The file is gone if the add-on was removed and added again in between.
+    if (wish === this.sent && existsSync(this.wishes) && !(r && r.done < this.number && now - this.number > 60000)) return false
     this.number = Math.max(now, this.number + 1); this.sent = wish
     writeFileSync(`${this.wishes}.new`, JSON.stringify({ ...JSON.parse(wish), number: this.number }), { mode: 0o600 }); renameSync(`${this.wishes}.new`, this.wishes)
     try { writeFileSync(this.asked, '', { flag: 'wx' }) } catch (e) { if ((e as { code?: string }).code !== 'EEXIST') throw e }

@@ -91,6 +91,10 @@ rm -rf $L/nginx-wishes.json $L/lazysec.db*; systemctl start lazysec-worker; slee
 not su -s /bin/bash lazysec -c 'touch /var/lib/lazysec-nginx/state.json /etc/nginx/x'; not su -s /bin/bash lazysec -c 'cat /etc/nginx/lazysec/http.conf'; [ -z "$(find /usr/local/lib/lazysec/addons /etc/nginx/lazysec ! -user root -o ! -type l -perm /022)" ]
 ok "a worker that was taken over, or lost its memory, cannot write into Nginx or make a private website public by leaving it out"
 
+# Somebody deletes a website again and again while the add-on looks at it.
+ended; for i in $(seq 0 14); do echo 'server { listen 80; server_name gone.example.com; }' >/etc/nginx/conf.d/gone.conf; systemctl start --no-block lazysec-nginx; sleep "0.$(printf %02d $((i * 2 + 2)))"; rm /etc/nginx/conf.d/gone.conf; ended; [ ! -e /etc/nginx/conf.d/gone.conf ]; state '"state":"ok"'; systemctl reset-failed lazysec-nginx.service lazysec-nginx.path; done; again; not state '"name":"gone.example.com"'
+ok "a website that is deleted while the add-on works never comes back, and is no problem"
+
 systemctl stop lazysec-worker; is 403 team.example.com /; systemctl restart nginx; soon is 403 team.example.com /; systemctl start lazysec-worker; soon is 403 shop.example.com /.env
 N="/packages/next/$P"; release 9.0.1 "$N" '25 hours' no; not timer; runs "$HAVE"; grep -q 'has no lazysec-addon-nginx' /var/lib/lazysec-update/state.json; is 403 team.example.com /
 tar -C /srv/pack -xzf "/packages/next/lazysec-addon-nginx-linux-$ARCH.tar.gz"; cp /srv/pack/lazysec-addon-nginx/lazysec-addon-nginx /srv/real; printf '#!/bin/sh\n[ "$1" = version ] && echo 9.0.1 && exit 0\nexit 1\n' >/srv/pack/lazysec-addon-nginx/lazysec-addon-nginx; tar -C /srv/pack -czf /srv/bad-addon.tar.gz lazysec-addon-nginx
@@ -100,5 +104,7 @@ ok "it is updated together with the worker, comes back if the new one does not w
 
 not lazysec-worker addon remove nginx </dev/null; is 403 team.example.com /; chown deploy /etc/nginx/sites-available/shop; not lazysec-worker addon remove nginx --yes; is 403 team.example.com /; chown root /etc/nginx/sites-available/shop; rm /etc/nginx/sites-enabled/new
 lazysec-worker addon remove nginx --yes >/tmp/out; grep -q 'open to everybody' /tmp/out; grep -q '  team.example.com' /tmp/out; same; soon is 200 team.example.com /; not systemctl cat lazysec-nginx.path; [ ! -e /usr/local/lib/lazysec/addons/nginx ]; [ ! -e /var/lib/lazysec-nginx ]; [ ! -e $L/nginx-wishes.json ]; api /v1/nginx | grep -q '"state":"off"'
+# Removing it just when it is at work: its watcher must not put anything back.
+for i in 02 06 10 14 18 25; do lazysec-worker addon add nginx --yes >/tmp/out; systemctl start --no-block lazysec-nginx; sleep 0.$i; lazysec-worker addon remove nginx --yes >/tmp/out; sleep .7; not grep -rq /etc/nginx/lazysec /etc/nginx; nginx -t 2>/dev/null; not systemctl is-active lazysec-nginx.path; done
 lazysec-worker addon add nginx --yes >/tmp/out; is 200 team.example.com /; is 403 shop.example.com /.env; lazysec-worker remove --yes >/tmp/out; not grep -rq lazysec /etc/nginx; nginx -t 2>/dev/null; is 200 shop.example.com /; is 200 shop.example.com /.env; not systemctl cat lazysec-nginx.timer
 ok "removing it says what opens, and gives back every file to the letter; added again, no website is private"

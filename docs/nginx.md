@@ -62,7 +62,7 @@ sudo lazysec-worker site private team.example.com       # or public
 sudo lazysec-worker sites new private                   # websites that you add later; or public
 ```
 
-- All names of a website belong together: `example.com` and `www.example.com` in one `server { }` are private together. Websites are listed by their first name.
+- All names of a website belong together: `example.com` and `www.example.com` in one `server { }` are private together. Websites are listed by their first name; one without a name is `"(no name)"`, also in commands.
 - Certificates can still be renewed: `/.well-known/acme-challenge/` stays open for the files of Let's Encrypt.
 - **New websites** can begin as private: tick the box below the list. Then a website is private from the moment Nginx first knows it.
 - If a website has its own `allow` and `deny`, they stay and count as well.

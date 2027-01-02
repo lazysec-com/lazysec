@@ -8,7 +8,7 @@ export function standIn(folder: string, sites: SiteState[], more: Partial<Result
   const state = join(folder, 'state.json'), asked = join(folder, 'nginx-asked')
   let result: Result = { format: 1, version: 'test', at: Date.now(), done: 0, state: 'ok', text: '', closed: '', rules: [], friends: 0, fresh: false, sites, repairs: [], ...more }
   const write = (r: Partial<Result>) => { result = { ...result, ...r }; writeFileSync(state, JSON.stringify(result)) }
-  const it = { state, here: true, broken: '', write, wish: () => readWish(readCarefully(join(folder, 'nginx-wishes.json'))),
+  const it = { state, folder, here: true, broken: '', write, wish: () => readWish(readCarefully(join(folder, 'nginx-wishes.json'))),
     look() {
       if (!existsSync(asked)) return
       rmSync(asked)
