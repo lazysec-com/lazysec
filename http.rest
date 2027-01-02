@@ -161,3 +161,36 @@ Authorization: Bearer {{key}}
 ### Description for Swagger
 GET {{server}}/v1/openapi.json
 Authorization: Bearer {{key}}
+
+### Add-ons: which there are, and if this server has them
+GET {{server}}/v1/addons
+Authorization: Bearer {{key}}
+
+### Websites: which are private, and which attacks Nginx refuses. Needs the add-on nginx
+GET {{server}}/v1/nginx
+Authorization: Bearer {{key}}
+
+### What Nginx would have refused in the last 7 days
+GET {{server}}/v1/nginx/refusals
+Authorization: Bearer {{key}}
+
+### Refuse clear attacks. "fresh": true makes new websites begin as private
+PATCH {{server}}/v1/nginx
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "refuse": true }
+
+### Who may open private websites: the id is in /v1/allowed
+PATCH {{server}}/v1/allowed/1
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "private": true }
+
+### Make a website private, or public
+PATCH {{server}}/v1/nginx/sites
+Authorization: Bearer {{key}}
+Content-Type: application/json
+
+{ "name": "team.example.com", "private": true }

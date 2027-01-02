@@ -69,6 +69,7 @@ draft=$(gh release view "$tag" -R $repo --json isDraft --jq .isDraft)
 
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 files="install-worker.sh lazysec-worker-linux-arm64.tar.gz lazysec-worker-linux-x64.tar.gz"
+for a in addons/*/addon.json; do a=$(basename "$(dirname "$a")"); files="$files lazysec-addon-$a-linux-arm64.tar.gz lazysec-addon-$a-linux-x64.tar.gz"; done
 for f in $files; do
   gh release download "$tag" -R $repo -p "$f" -D "$work"
   gh attestation verify "$work/$f" -R $repo --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$tag" --source-digest "$commit" --deny-self-hosted-runners >/dev/null || fail "$f was not built by GitHub from this commit."

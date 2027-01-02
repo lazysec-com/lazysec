@@ -10,7 +10,7 @@ See what is happening on your servers in real time, understand it in plain words
 
 `lazysec-worker` runs on a Linux server. It reads logs (now Nginx, also in Docker containers, and SSH), finds attacks with the rules from [lazysec-modules](https://github.com/lazysec-com/lazysec-modules), remembers them in a small database and answers over an HTTP API.
 
-- It runs as its own user without root rights. It can read logs and change the firewall, nothing else.
+- It runs as its own user without root rights. It can read logs and change the firewall, nothing else. Only the optional [add-on for Nginx](docs/nginx.md) may change more.
 - The API listens on the server itself and on its Tailscale address. It cannot be opened to the internet.
 - Every request needs a key. Keys have a name and a right: only read, also block and unblock, or change everything.
 - Secrets in web addresses (the part after `?`) are never stored. Logs never leave the server; only the address of an attacker is looked up in DNS, to recognise search engines, and at AbuseIPDB if you give it a key. Once an hour it asks GitHub for a newer version, unless updates are off.
@@ -141,6 +141,16 @@ sudo lazysec-worker allow 203.0.113.9 office      # never block
 sudo lazysec-worker allow home.example.com home   # never block the address of this name, looked up every 5 minutes
 ```
 
+### Refuse attacks in Nginx, and private websites
+
+An optional add-on can also change the settings of Nginx. It refuses clear attacks such as `/.env` at the first request, and makes websites private, so that only addresses you choose can open them. It is a separate program, and you can only add it on the server:
+
+```
+sudo lazysec-worker addon add nginx               # shows what changes and asks; "remove" undoes it
+```
+
+Then choose what it does in the interface, under your server, **Websites**. Read [what it does and changes](docs/nginx.md), [how add-ons work](docs/add-ons.md), or [how to build one](addons/README.md).
+
 ### AbuseIPDB
 
 [AbuseIPDB](https://www.abuseipdb.com) is a public service where servers report attackers. It is off until you give the worker your own key, in the interface or on the server:
@@ -204,7 +214,7 @@ sudo lazysec-worker key add mac --block    # or --read, or --write for full acce
 |---|---|
 | `--read` | Only look |
 | `--block` | Also block and unblock |
-| `--write` | Also switch modules, change rules, limits and allowed addresses, and start an update |
+| `--write` | Also switch modules, change rules, limits and allowed addresses, make websites private or public, and start an update |
 
 To open it from your other devices over Tailscale, which already encrypts:
 

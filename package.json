@@ -5,7 +5,7 @@
   "workspaces": ["packages/*"],
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "bun test packages",
+    "test": "bun test packages addons",
     "modules": "bun packages/worker/src/main.ts test ${LAZYSEC_MODULES:-../lazysec-modules}",
     "page": "bun tests/page.ts",
     "build:worker": "bash build-worker.sh"

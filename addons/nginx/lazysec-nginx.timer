@@ -1,0 +1,9 @@
+[Unit]
+Description=lazysec add-on: looks every 5 minutes if each website still has its line
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+{
+  "name": "nginx",
+  "title": "Nginx protection",
+  "description": "Refuses clear attacks at the first request, and makes websites private",
+  "needs": { "file": "/usr/sbin/nginx", "service": "nginx.service", "text": "Nginx is not installed on this server itself. In a container, it cannot be changed from here" },
+  "units": ["lazysec-nginx.service", "lazysec-nginx.path", "lazysec-nginx.timer"],
+  "asked": "nginx-asked",
+  "state": "/var/lib/lazysec-nginx/state.json"
+}

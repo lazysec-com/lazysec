@@ -12,6 +12,8 @@ const all = loadAll(process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../
 class Fake extends Firewall { did: string[] = []; override add = async (b: Block) => { this.did.push(b.ip); return true }; override remove = async () => true; override sync = async () => true; override clear = async () => true }
 const closing: (() => void)[] = []
 afterAll(() => { for (const c of closing) c() })
+/** Now, as Nginx writes it: only attacks of the last day are reported. */
+const stamp = () => { const [, day, month, year, time] = new Date().toUTCString().split(' '); return `${day}/${month}/${year}:${time} +0000` }
 /** A stand-in for AbuseIPDB. */
 const make = async ({ scores = {} as Record<string, number>, mode = 'block' as 'block' | 'watch', answer = undefined as (() => Response) | undefined, list = [] as unknown[], crawler = async (_: string): Promise<string | undefined> => undefined, key = true } = {}) => {
   const asked: string[] = [], seen: { url: string; key: string | null; body: string }[] = []
@@ -26,7 +28,7 @@ const make = async ({ scores = {} as Record<string, number>, mode = 'block' as '
   closing.push(() => { a.close(); b.close(); void server.stop(true) })
   if (key) expect(await a.change({ key: KEY })).toBe('')
   await Bun.sleep(20); asked.length = 0
-  const see = (ip: string, path = '/.env', status = 404) => e.take(web, [{ text: `${ip} - - [01/Jan/2027:10:00:00 +0000] "GET ${path} HTTP/1.1" ${status} 9 "-" "-"` }], Date.now())
+  const see = (ip: string, path = '/.env', status = 404) => e.take(web, [{ text: `${ip} - - [${stamp()}] "GET ${path} HTTP/1.1" ${status} 9 "-" "-"` }], Date.now())
   return { store, e, f, a, b, asked, seen, see, done: () => Bun.sleep(60) }
 }
 

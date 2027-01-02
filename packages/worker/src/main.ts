@@ -19,9 +19,11 @@ import { testModules } from './samples.ts'
 import { Api, ownAddresses, tailscaleAddress } from './server.ts'
 import { describe, lookup } from './lookup.ts'
 import { nginxLog } from './nginx-log.ts'
-import { addModule, askUpdate, dockerOff, dockerOn, install, modulesFolder, readState, remove, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
+import { addAddon, addModule, askUpdate, dockerOff, dockerOn, install, modulesFolder, readState, remove, removeAddon, removeModule, REQUEST, setSetting, updateNow } from './setup.ts'
 import { findFiles, Sources } from './sources.ts'
 import { Store } from './store.ts'
+import { listAddons } from './addons.ts'
+import { forgetWebsites, Websites } from './websites.ts'
 
 const HELP = `lazysec-worker ${VERSION}
 
@@ -35,6 +37,7 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker unblock IP|--all             let an address, or everybody, in again
   lazysec-worker allow IP NAME                never block an address or network, and unblock it
   lazysec-worker allow HOST NAME              the same for a host name whose address changes, such as home.example.com
+                                              with --private, both may also open private websites
   lazysec-worker abuseipdb key|off            use AbuseIPDB with your own key, or stop that
   lazysec-worker update                       look for a newer version now, and install it
   lazysec-worker update --auto on|off|early   by itself: a day after it came out, never, or at once
@@ -45,6 +48,10 @@ const HELP = `lazysec-worker ${VERSION}
   lazysec-worker module remove NAME           one of your own
   lazysec-worker docker on|off                read the logs of Docker containers, or stop that
   lazysec-worker nginx-log on|off             let Nginx also write which website was asked for, or undo that
+  lazysec-worker addon list                   programs that may change one part of this server, such as Nginx
+  lazysec-worker addon add|remove NAME        download and start one, or undo what it did
+  lazysec-worker sites                        which websites are private; needs the add-on nginx
+  lazysec-worker site private|public NAME     who may open a website: see "allow"
   lazysec-worker sources                      which logs would be read
   lazysec-worker install [--yes] [--blocking on|off] [--updates on|off|early] [--nginx-log on|off]   from the unpacked download
   lazysec-worker test FOLDER                  check modules with their samples
@@ -77,7 +84,7 @@ function options(args: string[]) {
       if (!v) throw new Error(`${a} needs a value`)
       if (allowed && !allowed.includes(v)) throw new Error(`${a} can be ${allowed.join(', ')}`)
       given.set(a, v)
-    } else if (['--read', '--block', '--write', '--all', '--yes', '--now'].includes(a)) flags.add(a)
+    } else if (['--read', '--block', '--write', '--all', '--yes', '--now', '--private'].includes(a)) flags.add(a)
     else if (a.startsWith('-') && !['--help', '--version', '-h'].includes(a)) throw new Error(`Unknown option ${a}`)
     else words.push(a)
   }
@@ -127,13 +134,15 @@ async function main(args: string[]): Promise<number> {
       const abuse = new Abuse(engine, store, blocker, ownAddresses, crawler), names = new Names(store, async (host, nets) => { engine.reload(); await blocker.unblock(nets, `allowed: ${host}`); await blocker.sync() })
       const api = new Api(engine, store, new Keys(keyFile), config.port, config.name, config.tailscale), sources = new Sources(engine, api.publish)
       api.sources = sources; api.blocker = blocker; api.catalog = catalog; api.abuse = abuse; api.names = names
+      const websites = api.websites = new Websites(engine, store, folders.data), tell = () => { try { websites.sync(Date.now()) } catch (e) { console.error('Websites:', (e as Error).message) } }
+      tell()
       catalog.containers = () => sources.containers
       if (BUILD.signers) api.updates = { setting: config.updates, state: readState, request: REQUEST }
       await blocker.sync()
       const tidy = () => { engine.tidy(Date.now()); store.prune(Date.now(), config.keep_days) }
       tidy()
       void names.look(Date.now()); void abuse.tick()
-      const timer = setInterval(tidy, 600000), often = setInterval(() => { void engine.people.tidy(Date.now(), crawler, ip => !!engine.spared(ip)).catch(e => console.error('Suspects:', (e as Error).message)); void names.look(Date.now()) }, 5000)
+      const timer = setInterval(tidy, 600000), often = setInterval(() => { void engine.people.tidy(Date.now(), crawler, ip => !!engine.spared(ip)).catch(e => console.error('Suspects:', (e as Error).message)); void names.look(Date.now()); tell() }, 5000)
       console.log(`lazysec-worker ${VERSION} ${config.blocking ? 'watches and blocks' : 'only watches'}, with: ${engine.modules.map(m => m.name).join(', ') || 'no modules'}. API on ${api.listening().join(' and ')}`)
       if (!readKeys(keyFile).length) console.log('There is no key yet: sudo lazysec-worker key add NAME --write')
       await new Promise<void>(stop => { process.on('SIGTERM', stop); process.on('SIGINT', stop) })
@@ -212,6 +221,7 @@ async function main(args: string[]): Promise<number> {
         const store = openStore(folders.data), host = second.toLowerCase(), now = Date.now()
         if (!store.allowName(host, third, 'the server', now)) console.log('It was already on the list')
         else store.changed('the server', `allowed the address of ${host} (${third})`, now)
+        if (flags.has('--private')) { store.mayOpen('names', store.names().find(n => n.host === host)!.id, true); store.changed('the server', `${host} may open private websites`, now) }
         await new Names(store, async (_, nets) => undo(store, nets, `allowed: ${host}`, now)).look(now)
         const n = store.names().find(n => n.host === host); store.close()
         console.log(n?.ips.length ? `${host} is now at ${n.ips.join(', ')}. That is never blocked, and it is looked up again every 5 minutes.` : `${n?.problem || 'Its address is not known yet'}. It is tried again every minute.`)
@@ -222,8 +232,9 @@ async function main(args: string[]): Promise<number> {
       if (net.from === net.to) await firewall.remove(visitor(address(second!)!)).catch(() => {})
       const store = openStore(folders.data), [ip, size] = second!.split('/')
       if (!store.allow(size ? `${address(ip!)}/${size}` : address(ip!)!, third, 'the server', Date.now())) console.log('It was already on the list')
-      undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})`, Date.now()); store.close()
-      console.log(`${second} is never blocked from now on.`)
+      if (flags.has('--private')) store.mayOpen('allowed', store.allowed().find(a => a.ip === (size ? `${address(ip!)}/${size}` : address(ip!)))!.id, true)
+      undo(store, [net], 'allowed on the server', Date.now()); store.changed('the server', `allowed ${second} (${third})${flags.has('--private') ? ', also to open private websites' : ''}`, Date.now()); store.close()
+      console.log(`${second} is never blocked from now on${flags.has('--private') ? ', and may open private websites' : ''}.`)
       return 0
     }
     case 'abuseipdb': {
@@ -267,6 +278,35 @@ async function main(args: string[]): Promise<number> {
       if (second === 'on') return dockerOn(flags.has('--yes'), loadAll(folders.modules))
       if (second === 'off') return dockerOff()
       throw new Error('Usage: lazysec-worker docker on, or docker off')
+    }
+    case 'addon': {
+      if (second === 'list' && !third) { for (const a of listAddons()) console.log(`${a.name.padEnd(10)} ${{ on: `added, ${a.version}`, off: 'could be added', missing: 'does not fit' }[a.state].padEnd(16)} ${a.title}: ${a.text || a.description}`); return 0 }
+      if (second === 'add') return addAddon(third, flags.has('--yes'))
+      if (second === 'remove') {
+        const code = removeAddon(third, flags.has('--yes'))
+        if (code === 0 && existsSync(join(folders.data, 'lazysec.db'))) { const store = openStore(folders.data); forgetWebsites(store, folders.data); store.changed('the server', `removed the add-on ${third}`, Date.now()); store.close() }
+        return code
+      }
+      throw new Error('Usage: lazysec-worker addon list, addon add NAME, or addon remove NAME')
+    }
+    case 'sites': case 'site': {
+      const store = openStore(folders.data), websites = new Websites(new Engine([], store), store, folders.data), f = websites.facts(Date.now())
+      try {
+        if (!websites.here) throw new Error('This needs the add-on nginx: sudo lazysec-worker addon add nginx')
+        if (command === 'site') {
+          const s = f.sites.find(s => s.name === third || s.names.includes(third ?? ''))
+          if ((second !== 'private' && second !== 'public') || !third) throw new Error('Usage: lazysec-worker site private|public NAME')
+          if (!s) throw new Error(`There is no website ${third}. See: sudo lazysec-worker sites`)
+          if (second === 'private' && (f.closed || s.problem)) throw new Error(`It cannot be made private: ${f.closed || s.problem}`)
+          if (second === 'private' && !f.friends) throw new Error('Nobody could open it. First: sudo lazysec-worker allow IP NAME --private')
+          websites.setSite(s.name, second === 'private'); store.changed('the server', `website ${s.name} is ${second}`, Date.now())
+          console.log(`${s.name} becomes ${second} in a few seconds. Look: sudo lazysec-worker sites`)
+          return 0
+        }
+        for (const s of f.sites) console.log(`${s.private ? 'private' : 'public '}  ${s.ready || !s.private ? '' : 'NOT DONE  '}${s.name || '(no name)'}${s.names.length > 1 ? `  (${s.names.slice(1, 5).join(', ')})` : ''}${s.problem ? `  ${s.problem}` : ''}`)
+        console.log(`\n${f.friends} addresses may open private websites. New ones begin as ${f.fresh ? 'private' : 'public'}. Attacks are ${f.refuse ? '' : 'not '}refused.${f.state === 'problem' ? `\nPROBLEM: ${f.text}` : ''}`)
+        return f.state === 'problem' ? 1 : 0
+      } finally { store.close() }
     }
     case 'docker-logs': { // the service lazysec-docker
       const server = serveLogs()

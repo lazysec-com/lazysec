@@ -4,10 +4,12 @@ import { basename, dirname, join } from 'node:path'
 import { hostname } from 'node:os'
 import { PORT, writeInvite } from '@lazysec/api'
 import { BUILD, VERSION } from './build.ts'
+import { ADDONS, addonsHere, addonState, callAddon, dropAddon, fetchAddon, forgetAddon, installedAddon, listAddons, switchAddon, type Addon } from './addons.ts'
 import { addKey, readKeys } from './keys.ts'
 import { Catalog } from './catalog.ts'
 import UNIT from '../../../install/lazysec-docker.service' with { type: 'text' }
 import { DOCKER, fits, HELPER, listContainers } from './docker.ts'
+import { LIB, newestModules, packageOf } from './installed.ts'
 import { loadAll, loadModule, toml, type Module } from './modules.ts'
 import { couldLog, nginxLog } from './nginx-log.ts'
 import { decide, fetchPackage, MODULES, newer, newest, NotThere, type Release, type Setting, type State } from './release.ts'
@@ -17,7 +19,7 @@ import { findFiles } from './sources.ts'
 import { Store } from './store.ts'
 import { must, needRoot, run, yes } from './system.ts'
 
-const LIB = '/usr/local/lib/lazysec', BIN = '/usr/local/bin/lazysec-worker', SYSTEMD = '/etc/systemd/system', ETC = '/etc/lazysec', CONFIG = `${ETC}/config.toml`
+const BIN = '/usr/local/bin/lazysec-worker', SYSTEMD = '/etc/systemd/system', ETC = '/etc/lazysec', CONFIG = `${ETC}/config.toml`
 export const DATA = '/var/lib/lazysec', UPDATES = '/var/lib/lazysec-update', REQUEST = `${DATA}/update-requested`, ASKED = `${UPDATES}/asked`
 const UNITS = ['lazysec-worker.service', 'lazysec-update.service', 'lazysec-update.timer', 'lazysec-update.path'], STARTED = UNITS.filter(u => u !== 'lazysec-update.service')
 
@@ -69,7 +71,7 @@ async function change(version: string): Promise<boolean> {
   const before = current()
   start(version)
   if (await healthy(version)) {
-    for (const f of readdirSync(LIB)) if (![version, before, 'current'].includes(f) && !f.startsWith('download-') && !f.startsWith('modules-')) rmSync(join(LIB, f), { recursive: true, force: true })
+    for (const f of readdirSync(LIB)) if (![version, before, 'current', 'addons'].includes(f) && !f.startsWith('download-') && !f.startsWith('modules-')) rmSync(join(LIB, f), { recursive: true, force: true })
     return true
   }
   if (before && before !== version && existsSync(join(LIB, before))) {
@@ -150,7 +152,10 @@ export async function install(given: Answers): Promise<number> {
 
 export function remove(sure: boolean): number {
   needRoot()
+  for (const a of addonsHere()) warn(a)
   if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to remove it without a question'); if (!yes('Remove lazysec-worker with its settings, keys, history and blocks?', false)) return 1 }
+  // If an add-on cannot undo its work, its files stay where they are: Nginx would not start without them, and private websites stay private.
+  for (const a of addonsHere()) try { console.log(dropAddon(a)) } catch (e) { console.error(`What the add-on ${a.name} changed stays as it is: ${(e as Error).message}`); forgetAddon(a) }
   try { if (run('grep', '-rqsF', 'lazysec-worker nginx-log on', '/etc/nginx').ok) nginxLog(false, true, []) } catch (e) { console.error(`The Nginx log stays as it is: ${(e as Error).message}`) }
   run('systemctl', 'disable', '--now', 'lazysec-docker.service'); run('systemctl', 'disable', '--now', ...STARTED); run('systemctl', 'stop', 'lazysec-update.service')
   run('nft', 'delete', 'table', 'inet', 'lazysec')
@@ -168,9 +173,10 @@ export async function updateNow(setting: Setting): Promise<number> {
   needRoot()
   const asked = [REQUEST, ASKED].filter(f => { try { lstatSync(f); rmSync(f); return true } catch { return false } }).length > 0, code = await workerNow(setting, asked)
   if (current() === VERSION) refreshDocker()
+  const extra = current() === VERSION && BUILD.signers && (setting !== 'off' || asked) ? await addonsNow() : 0
   // After a new worker, which has its own modules, the next hour is early enough.
-  if (!BUILD.signers || (setting === 'off' && !asked) || current() !== VERSION) return code
-  return await modulesNow(setting, asked) || code
+  if (!BUILD.signers || (setting === 'off' && !asked) || current() !== VERSION) return code || extra
+  return await modulesNow(setting, asked) || code || extra
 }
 async function workerNow(setting: Setting, asked: boolean): Promise<number> {
   const before = readState()
@@ -190,16 +196,28 @@ async function workerNow(setting: Setting, asked: boolean): Promise<number> {
     if (what === 'failed') return 0
     const from = await fetchPackage(r, folder), is = run(join(from, 'lazysec-worker'), 'version')
     if (!is.ok || is.text !== r.version) throw new Error(`The download is not version ${r.version}, or does not run here`)
+    // All or nothing: an add-on must fit its worker.
+    for (const a of addonsHere()) await fetchAddon(a, r, folder)
     place(from, r.version)
-    if (await change(r.version)) { run('systemctl', 'enable', '--quiet', '--now', ...STARTED); return done('updated', `Updated from ${VERSION} to ${r.version}`, null, null) }
-    rmSync(join(LIB, r.version), { recursive: true, force: true })
+    if (await change(r.version)) {
+      for (const a of addonsHere()) if (!switchAddon(a, r.version)) console.error(`The add-on ${a.name} ${r.version} did not work here, so ${installedAddon(a.name)} is back`)
+      run('systemctl', 'enable', '--quiet', '--now', ...STARTED); return done('updated', `Updated from ${VERSION} to ${r.version}`, null, null) }
+    rmSync(join(LIB, r.version), { recursive: true, force: true }); for (const a of addonsHere()) rmSync(join(LIB, 'addons', a.name, r.version), { recursive: true, force: true })
     return done('failed', `${r.version} did not work here, so ${VERSION} is back. It is not tried again by itself`, r.version, r.version)
   } catch (e) { return done('problem', `Update: ${(e as Error).message}`, r && r.version !== VERSION ? r.version : null) } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 
-const packageOf = (folder: string) => {
-  try { const t = toml(join(folder, 'package/package.toml')), { version, needs_worker: needs } = t; if (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && typeof needs === 'string' && /^\d+\.\d+$/.test(needs)) return { version, runs: !newer(`${needs}.0`, VERSION) } } catch { /* an older one without */ }
-  return { version: '0.0.0', runs: false }
+/** An add-on that is not the version of its worker, for example after the worker was installed by hand. */
+async function addonsNow(): Promise<number> {
+  const behind = addonsHere().filter(a => installedAddon(a.name) !== VERSION), tried = join(UPDATES, 'addons-failed')
+  if (!behind.length || (existsSync(tried) && readFileSync(tried, 'utf8') === VERSION)) return 0
+  const folder = mkdtempSync(join(LIB, 'download-'))
+  try {
+    const r = await newest(folder)
+    if (r.version !== VERSION) return 0
+    for (const a of behind) { await fetchAddon(a, r, folder); const ok = switchAddon(a, VERSION); console.log(ok ? `The add-on ${a.name} is now ${VERSION}` : `The add-on ${a.name} ${VERSION} did not work here, so ${installedAddon(a.name)} is back`); if (!ok) writeFileSync(tried, VERSION) }
+    return 0
+  } catch (e) { console.error(`Add-ons: ${(e as Error).message}`); return 1 } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 /** New modules without a new worker. Data only: each is read and tested here before it is used. */
 async function modulesNow(setting: Setting, asked: boolean): Promise<number> {
@@ -310,11 +328,49 @@ export function removeModule(name: string, config: string): number {
   rmSync(folder, { recursive: true }); run('systemctl', 'try-restart', 'lazysec-worker.service'); console.log(`${name} is removed.`)
   return 0
 }
+const known = (name: string | undefined) => { const a = ADDONS.find(a => a.name === name); if (!a) throw new Error(`There is no add-on "${name ?? ''}". There are: ${ADDONS.map(a => a.name).join(', ')}`); return a }
+function warn(a: Addon) {
+  const open = callAddon(a, 'opens').text.split('\n').filter(Boolean)
+  if (open.length) console.log(`These private websites will be open to everybody:\n${open.map(s => `  ${s}`).join('\n')}\n`)
+}
+/** Only here on the server: an add-on can change more than the worker may, so no key can add one. */
+export async function addAddon(name: string | undefined, sure: boolean): Promise<number> {
+  needRoot()
+  const a = known(name), here = listAddons().find(x => x.name === a.name)!
+  if (!current()) throw new Error('Install lazysec-worker first')
+  if (here.state === 'on' && here.version === VERSION) { console.log('It was already added.'); return 0 }
+  if (here.state === 'missing') throw new Error(here.text)
+  if (!BUILD.signers) throw new Error('This build has no release key, so it cannot download add-ons')
+  const folder = mkdtempSync(join(LIB, 'download-'))
+  let used = false
+  try {
+    console.log(`${a.title}: ${a.description}.\nDownloading it...`)
+    const r = await newest(folder)
+    if (r.version !== VERSION) throw new Error(newer(r.version, VERSION) ? `There is a newer worker, ${r.version}. First: sudo lazysec-worker update` : `Version ${VERSION} is not released`)
+    await fetchAddon(a, r, folder)
+    console.log('Its signature is valid.\n')
+    for (const what of ['fits', 'preview'] as const) { const x = callAddon(a, what, VERSION); if (!x.ok) throw new Error(x.text.replace(/^Error: /, '')); if (x.text) console.log(`${x.text}\n`) }
+    if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to add it without a question'); if (!yes('Change this, and add it?')) { console.log('Nothing was changed.'); return 1 } }
+    if (!switchAddon(a, VERSION)) throw new Error(`It does not run. See: journalctl -u ${a.units[0]}`)
+    used = true
+    const s = addonState(a)
+    if (s?.state !== 'ok') { console.log(`It is added, but has a problem: ${s?.text}`); return 1 }
+    console.log('It is added. Choose what it does in the interface: Servers, then your server, then Websites.')
+    return 0
+  } finally { rmSync(folder, { recursive: true, force: true }); if (!used && !here.version) forgetAddon(a) }
+}
+export function removeAddon(name: string | undefined, sure: boolean): number {
+  needRoot()
+  const a = known(name)
+  if (!installedAddon(a.name)) { console.log('It was not added.'); return 0 }
+  warn(a)
+  if (!sure) { if (!process.stdin.isTTY) throw new Error('Use --yes to remove it without a question'); if (!yes(`Remove ${a.title}, and undo what it changed?`, false)) { console.log('Nothing was changed.'); return 1 } }
+  console.log(dropAddon(a))
+  return 0
+}
 /** The modules that came with this worker, or newer ones that were downloaded since. */
 export function modulesFolder() {
   const mine = join(dirname(realpathSync(process.execPath)), 'modules')
   if (basename(process.execPath).startsWith('bun') || !existsSync(mine)) return '/usr/local/share/lazysec/modules'
-  if (dirname(mine) !== join(LIB, VERSION)) return mine // not installed: run from the download
-  try { const later = realpathSync(join(LIB, 'modules-current')), p = packageOf(later); if (p.runs && newer(p.version, packageOf(mine).version)) return later } catch { /* none */ }
-  return mine
+  return dirname(mine) !== join(LIB, VERSION) ? mine : newestModules(mine) // not installed: run from the download
 }

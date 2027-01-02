@@ -37,7 +37,7 @@ touch "$GH/old"; refuses 'brew upgrade gh' ./release.sh "$V"; rm "$GH/old"; refu
 echo failure >"$GH/check"; refuses 'not green' bash -c "echo y | ./release.sh $V"; echo success >"$GH/check"; git rev-parse HEAD >"$GH/commit"; [ "$(git rev-parse origin/main)" = "$(git rev-parse HEAD)" ]; [ -z "$(git tag)" ]
 ok "stops without a key, a push, a real version, green checks or a yes"
 
-for a in x64 arm64; do echo "package $a" >"$GH/draft/lazysec-worker-linux-$a.tar.gz"; done; bash build-worker.sh --script "$GH/draft"
+for a in x64 arm64; do echo "package $a" >"$GH/draft/lazysec-worker-linux-$a.tar.gz"; echo "add-on $a" >"$GH/draft/lazysec-addon-nginx-linux-$a.tar.gz"; done; bash build-worker.sh --script "$GH/draft"
 touch "$GH/forged"; refuses 'not built by GitHub' bash -c "echo y | ./release.sh $V"; rm "$GH/forged"
 echo '# x' >>"$GH/draft/install-worker.sh"; refuses 'not the one of this commit' ./release.sh "$V"; bash build-worker.sh --script "$GH/draft"
 refuses 'Nothing was published' bash -c "echo n | ./release.sh $V"; [ ! -e "$GH/draft/release.txt" ]; [ "$(cat "$GH/isdraft")" = true ]
@@ -47,7 +47,7 @@ ok "a forged build, another install script, a no or a wrong key publishes nothin
 echo y | ./release.sh "$V" --urgent >"$W/out" 2>&1 || { cat "$W/out"; exit 1; }; grep -q "Published $V" "$W/out"; [ "$(cat "$GH/isdraft")" = false ]; [ "$(git ls-remote origin "refs/tags/v$V" | wc -l | tr -d ' ')" = 1 ]
 cd "$GH/draft"; ssh-keygen -Y verify -f "$W/r/install/release-signers" -I lazysec -n lazysec-release -s release.txt.sig <release.txt >/dev/null; tail -n +5 release.txt | shasum -a 256 -c --quiet -
 cat >"$W/read.ts" <<'T'
-const { readRelease } = await import(`${process.argv[2]}/packages/worker/src/release.ts`); const r = readRelease(await Bun.file(process.argv[3]!).text()); if (!r.urgent || r.files.size !== 3) process.exit(1)
+const { readRelease } = await import(`${process.argv[2]}/packages/worker/src/release.ts`); const r = readRelease(await Bun.file(process.argv[3]!).text()); if (!r.urgent || r.files.size !== 5) process.exit(1)
 T
 bun "$W/read.ts" "$src" "$PWD/release.txt"
 cd "$W/r"; refuses 'published already' ./release.sh "$V"; refuses 'nothing new since' ./release.sh; git commit -q --allow-empty -m 'fix: x'; refuses 'is not newer than' ./release.sh "$V"

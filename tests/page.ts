@@ -16,6 +16,8 @@ import { loadAll } from '../packages/worker/src/modules.ts'
 import { Api } from '../packages/worker/src/server.ts'
 import { Names } from '../packages/worker/src/names.ts'
 import { Store } from '../packages/worker/src/store.ts'
+import { Websites } from '../packages/worker/src/websites.ts'
+import { standIn, websiteState } from '../packages/worker/test/addon.ts'
 
 const pictures = process.argv.slice(2).find(a => !a.startsWith('--')), PORT = 21000 + process.pid % 9000, PASSWORD = 'correct horse battery'
 const temp = mkdtempSync(join(tmpdir(), 'lazysec-page-')), MODULES = process.env.LAZYSEC_MODULES ?? join(import.meta.dir, '../../lazysec-modules'), all = loadAll(MODULES), nginx = all.find(m => m.name === 'nginx')!
@@ -42,6 +44,11 @@ const server = (name: string, mode: 'block' | 'watch', right: Right, port: numbe
 }
 const one = server('web-1', 'block', 'write', PORT + 1), two = server('web-2', 'watch', 'read', PORT + 2), three = server('web-3', 'watch', 'write', PORT + 3)
 three.see('203.0.113.40', '/')
+// What the add-on nginx would say. Here it changes no Nginx.
+const addonFolder = join(temp, 'addon'); mkdirSync(addonFolder)
+const addon = standIn(addonFolder, [websiteState('shop.example.com', { names: ['shop.example.com', 'www.shop.example.com'] }), websiteState('team.example.com', { own: true }), websiteState('old.example.com', { forwards: true }), websiteState('intern.example.com', { ready: false, problem: 'its file can be changed by others than root' })])
+const withAddon = (s: typeof one, here: () => boolean) => { s.api.websites = new Websites(s.api.engine, s.api.store, addonFolder, { here, state: addon.state }); s.api.addons = () => [{ name: 'nginx', title: 'Nginx protection', description: 'Refuses clear attacks at the first request, and makes websites private', state: here() ? 'on' : 'off', version: here() ? '0.9.0' : '', text: '' }] }
+withAddon(one, () => addon.here); addon.here = false
 const web = join(temp, 'web'); cpSync(join(import.meta.dir, '../dist/web/browser'), web, { recursive: true })
 const app = new App(new Vault(join(temp, 'servers.vault')), { port: PORT, web, dev: true })
 const browser = Bun.spawn([chrome, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(temp, 'chrome')}`, '--no-first-run', '--disable-background-networking', '--hide-scrollbars', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdout: 'ignore', stderr: 'ignore' })
@@ -133,6 +140,20 @@ try {
     await press('Changes'); await sees('allowed 203.0.113.0/24'); await js('history.back()'); await sees('Read access'); await js(`[...document.querySelectorAll('a')].find(a => a.innerText.includes('web-2')).click()`); await sees('in 24 hours'); if (await js('document.querySelectorAll("main select").length')) throw new Error('a read key shows choices')
     await press('Modules'); await sees('Reads the logs of shop-nginx-1'); await sees('3 running'); await wide('Docker'); await picture('docker')
   })
+  await step('websites: how to add the add-on, what it would refuse, and who may open a private one', async () => {
+    const to = (name: string) => js(`[...document.querySelectorAll('main a')].find(a => a.innerText.includes('${name}')).click()`), row = (name: string) => `[...document.querySelectorAll('app-websites section:last-of-type li')].find(l => l.innerText.includes('${name}'))`, click = (where: string, text: string) => js(`[...${where}.querySelectorAll('button')].find(b => b.innerText.trim() === ${JSON.stringify(text)}).click()`)
+    await press('Servers'); await to('web-1'); await sees('in 24 hours'); await press('Modules'); await sees('sudo lazysec-worker addon add nginx'); await press('Websites'); await sees('is not added on this server'); await wide('No add-on'); await picture('websites-off')
+    addon.here = true; await press('Modules'); await sees('sudo lazysec-worker addon remove nginx'); await picture('addons'); await press('Websites'); await sees('team.example.com'); await sees('No address may open them yet'); await wide('Websites'); await picture('websites')
+    await press('Last 7 days'); await sees('would have been refused'); await sees('/.env'); await wide('Refusals'); await picture('refusals'); await press('Hide'); await press('Turn on'); await sees('Clear attacks are refused from now on.'); if (!addon.wish().refuse) throw new Error('nothing was asked')
+    await js(`document.querySelector('app-websites details').open = true`); await js(`[...document.querySelectorAll('app-websites details li')].find(l => l.innerText.includes('source code')).querySelector('button').click()`); await sees('This attack is only counted now.'); if (addon.wish().rules.includes('web-git')) throw new Error('the rule is still there'); await wide('Which attacks')
+    await click(row('team.example.com'), 'Make private'); await sees('Only the', open); await press('Make private', open); await sees('Nobody could open it')
+    await press('Never blocked'); await fill('input[aria-label="Address"]', '203.0.113.5').catch(() => {}); one.api.store.allow('203.0.113.5', 'me', 'page', Date.now()); await press('Changes'); await press('Never blocked'); await sees('203.0.113.5'); await js(`[...document.querySelectorAll('main li')].find(l => l.innerText.includes('203.0.113.5')).querySelector('button').click()`); await sees('203.0.113.5 may open private websites.'); await wide('May open'); await picture('may-open')
+    await press('Websites'); await sees('1 address may open them'); await click(row('team.example.com'), 'Make private'); await picture('make-private'); await press('Make private', open); await sees('team.example.com is private now.'); await sees('Make public', row('team.example.com')); await wide('Private'); await picture('websites-private')
+    one.take(...Array.from({ length: 12 }, () => one.full(0, '104.16.1.1', '/', 200))); await click(row('shop.example.com'), 'Make private'); await press('Make private', open); await sees('come through a proxy', open); await wide('Proxy'); await picture('proxy'); await press('Cancel', open); if (addon.wish().sites['shop.example.com']) throw new Error('it was closed')
+    addon.write({ repairs: [{ at: Date.now(), site: 'team.example.com' }], state: 'problem', text: 'team.example.com should be private, but cannot be closed: made up for this test' }); await press('Changes'); await press('Websites'); await sees('made up for this test'); await sees('was missing 1 time'); await js('scrollTo(0, 0)'); await picture('websites-problem')
+    addon.write({ state: 'ok', text: '' }); await size(1280, 800, false); await press('Changes'); await press('Websites'); await sees('team.example.com'); await wide('Websites'); await picture('websites-wide'); await size(390, 844, true)
+    await press('Servers'); await to('web-2'); await sees('in 24 hours'); await press('Websites'); await sees('is not added on this server')
+  })
   await step('AbuseIPDB: one key for several servers, and what an older worker needs', async () => {
     await press('Servers'); await press('Add a server'); await fill('#text', three.text); await press('Add'); await sees('web-3'); const to = (name: string) => js(`[...document.querySelectorAll('main a')].find(a => a.innerText.includes('${name}')).click()`)
     await Bun.sleep(300); await press('Servers'); await to('web-3'); await sees('in 24 hours'); await press('Modules'); await sees('lazysec-worker nginx-log on'); await wide('Nginx log'); await picture('nginx-log')
@@ -157,5 +178,5 @@ try {
   })
   await step('nothing was refused by the content policy, and nothing crashed', async () => { const bad = problems.filter(p => !/status of (400|401|409)/.test(p)); if (bad.length) throw new Error(bad.join('\n')) })
   if (process.argv.includes('--stay')) { console.log(`http://localhost:${PORT} with the password "${PASSWORD}". Stop with Ctrl+C`); await new Promise(() => {}) }
-} finally { browser.kill(); await browser.exited; app.close(); one.close(); two.close(); three.close(); void others.stop(true); rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
+} finally { browser.kill(); await browser.exited; app.close(); addon.close(); one.close(); two.close(); three.close(); void others.stop(true); rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
 process.exit(failed ? 1 : 0)

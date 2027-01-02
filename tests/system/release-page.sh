@@ -1,4 +1,4 @@
-# Shared by updating.sh and modules.sh: a local "release page" with real signatures.
+# Shared by updating.sh, modules.sh and addon.sh: a local "release page" with real signatures.
 set -Eeuo pipefail; trap 'echo "FAILED $0 line $LINENO: $BASH_COMMAND"; cat /tmp/out 2>/dev/null | tail -20; cat /var/lib/lazysec-update/state.json; journalctl -u lazysec-update -u lazysec-worker -n 60 --no-pager -o short-precise | cut -c1-300; systemctl status lazysec-update.path lazysec-update.service --no-pager | head -40; ls -la /var/lib/lazysec; date' ERR
 ok() { echo "ok $*"; }
 not() { if "$@" >/dev/null 2>&1; then echo "should have failed: $*"; return 1; fi; }
@@ -11,6 +11,7 @@ P="lazysec-worker-linux-$ARCH.tar.gz"; cp /packages/install-worker.sh $W/; HAVE=
 ago() { date -u -d "$1 ago" +%Y-%m-%dT%H:%M:%SZ; }
 release() { # VERSION PACKAGE AGE URGENT [KEY] [PURPOSE]
   cp "$2" $W/$P; printf 'lazysec-release 1\nversion %s\ndate %s\nurgent %s\n%s  %s\n' "$1" "$(ago "$3")" "$4" "$(sha256sum <"$W/$P" | cut -d' ' -f1)" $P >$W/release.txt
+  A="lazysec-addon-nginx-linux-$ARCH.tar.gz"; [ -z "${ADDON:-}" ] || { cp "$ADDON" $W/$A; echo "$(sha256sum <"$W/$A" | cut -d' ' -f1)  $A" >>$W/release.txt; }
   rm -f $W/release.txt.sig; ssh-keygen -q -Y sign -f "/srv/${5:-key}" -n "${6:-lazysec-release}" $W/release.txt 2>/dev/null
 }
 install_it() { curl -fsSL http://127.0.0.1:8099/install-worker.sh >/srv/i; bash -c "$(cat /srv/i)" -- "$@" >/tmp/out 2>&1; }

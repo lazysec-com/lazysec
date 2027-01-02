@@ -6,10 +6,11 @@ import { HlmButton } from '@spartan-ng/helm/button'
 import { HlmCard } from '@spartan-ng/helm/card'
 import { HlmInput } from '@spartan-ng/helm/input'
 import { HlmLabel } from '@spartan-ng/helm/label'
-import { get, send, type Allowed, type AllowedName, type Change, type Decision, type Exception, type Limit, type ModuleInfo, type Rule, type State } from './api.ts'
+import { get, send, type AddonInfo, type Allowed, type AllowedName, type Change, type Decision, type Exception, type Limit, type ModuleInfo, type Rule, type State } from './api.ts'
 import { Block } from './block.ts'
 import { AbuseTab, PreviewList } from './more.ts'
 import { FOREVER, Sort, sorted, type Columns, type Order } from './parts.ts'
+import { Websites } from './websites.ts'
 import { Blocks, Events, Meanings, Ranges, say, Servers } from './stores.ts'
 
 const LEVEL: Record<string, string> = { read: 'Read', block: 'Block', write: 'Full' }
@@ -131,7 +132,7 @@ export class ServerList {
 }
 
 @Component({
-  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, AbuseTab, PreviewList, Sort],
+  imports: [DatePipe, HlmButton, HlmBadge, HlmInput, RouterLink, AbuseTab, PreviewList, Sort, Websites],
   template: `
     @if (server(); as s) {
       <header class="mb-4 flex flex-wrap items-center gap-2">
@@ -155,6 +156,7 @@ export class ServerList {
       @if (tab() === 'limits') { <app-preview class="mb-4 block empty:hidden" [server]="s.id" /> }
       @if (tab() === 'abuse' && !can('abuse')) { <div class="rounded-xl border bg-card px-4 py-3 text-sm"><p>{{ s.worker ? 'AbuseIPDB needs worker 0.7 or newer. This server runs ' + s.worker + '.' : 'This server is not connected now.' }}</p>@if (s.worker) { <p class="mt-1 text-muted-foreground">{{ can('update') ? 'Press “Update” above. If nothing newer is found, it is not released yet.' : 'On the server: sudo lazysec-worker update' }}</p> }</div> }
       @if (tab() === 'abuse' && can('abuse')) { <app-abuse [server]="s.id" [may]="can('setAbuse')" [blocks]="s.mode === 'block'" (done)="note.set($event)" (failed)="problem.set($event)" /> }
+      @if (tab() === 'websites') { <app-websites [server]="s.id" [may]="can('site')" (done)="note.set($event)" (failed)="problem.set($event)" /> }
       @if (tab() === 'rules' && rules().length) { <app-sort [columns]="RULES" [(order)]="order" /> }
       <ul class="divide-y rounded-xl border bg-card text-sm empty:hidden">
         @switch (tab()) {
@@ -176,9 +178,11 @@ export class ServerList {
                 @if (can('preview')) { <button hlmBtn variant="ghost" size="sm" type="button" (click)="trial().run('If ' + l.id + ' were ' + count.value, [amount(l, count, within, hours, suspect)])">Try</button> }
                 @if (can('limit')) { <button hlmBtn variant="outline" size="sm" type="submit">Save</button> }</form></li> } }
           @case ('allowed') {
-            @for (n of hosts(); track n.id) { <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p><span class="font-mono break-all">{{ n.host }}</span> {{ n.name }}</p><p class="break-words">{{ n.ips.length ? 'now ' + n.ips.join(', ') : 'no address yet' }}@if (n.problem) { <span class="text-destructive"> {{ n.problem }}</span> }</p><p class="text-xs text-muted-foreground">looked up {{ n.looked | date: 'MMM d, HH:mm' }} · by {{ n.by }}, {{ n.at | date: 'MMM d, HH:mm' }}</p></div>
+            @for (n of hosts(); track n.id) { <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5"><div class="min-w-40 flex-1"><p><span class="font-mono break-all">{{ n.host }}</span> {{ n.name }}</p><p class="break-words">{{ n.ips.length ? 'now ' + n.ips.join(', ') : 'no address yet' }}@if (n.problem) { <span class="text-destructive"> {{ n.problem }}</span> }</p><p class="text-xs text-muted-foreground">looked up {{ n.looked | date: 'MMM d, HH:mm' }} · by {{ n.by }}, {{ n.at | date: 'MMM d, HH:mm' }}</p></div>
+              @if (can('nameMayOpen')) { <button hlmBtn [variant]="n.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!n.private" (click)="open(n.id, n.host, !n.private, true)">{{ n.private ? 'Opens private websites' : 'Allow private websites' }}</button> }
               @if (can('disallowName')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallowname', { id: n.id }, n.host + ' is no longer followed.')">Remove</button> }</li> } @for (a of allowed(); track a.id) {
-            <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p><span class="font-mono break-all">{{ a.ip }}</span> {{ a.name }}</p><p class="text-xs text-muted-foreground">by {{ a.by }}, {{ a.at | date: 'MMM d, HH:mm' }}</p></div>
+            <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5"><div class="min-w-40 flex-1"><p><span class="font-mono break-all">{{ a.ip }}</span> {{ a.name }}</p><p class="text-xs text-muted-foreground">by {{ a.by }}, {{ a.at | date: 'MMM d, HH:mm' }}</p></div>
+              @if (can('mayOpen')) { <button hlmBtn [variant]="a.private ? 'secondary' : 'ghost'" size="sm" [attr.aria-pressed]="!!a.private" (click)="open(a.id, a.ip, !a.private, false)">{{ a.private ? 'Opens private websites' : 'Allow private websites' }}</button> }
               @if (can('disallow')) { <button hlmBtn variant="outline" size="sm" (click)="change('disallow', { id: a.id }, a.ip + ' is no longer on the list.')">Remove</button> }</li> } }
           @case ('changes') { @for (c of changes(); track c.id) { <li class="px-3 py-2.5"><p class="break-words">{{ c.what }}</p><p class="text-xs text-muted-foreground">{{ c.by }}, {{ c.at | date: 'MMM d, HH:mm' }}</p></li> } }
         }
@@ -187,6 +191,9 @@ export class ServerList {
         <li class="flex items-center gap-3 px-3 py-2.5"><div class="min-w-0 flex-1"><p class="break-all">{{ x.site }}</p><p class="mt-0.5 break-words">{{ explain(x.rule) }}</p><p class="mt-0.5 text-xs text-muted-foreground">by {{ x.by }}, {{ x.at | date: 'MMM d, HH:mm' }}</p></div>
           @if (can('endException')) { <button hlmBtn variant="outline" size="sm" (click)="change('endexception', { id: x.id }, 'The rule counts for ' + x.site + ' again.')">Turn on again</button> }</li> }</ul></section> }
       @if (tab() === 'modules' && loaded()) { <p class="mt-3 text-sm text-muted-foreground">{{ modules()[0]?.fixed ? 'This server chooses its modules in config.toml.' : 'A module knows one kind of log and its attacks. If a server gets something new, its module is suggested here, never turned on by itself.' }}</p>
+        @if (addons().length) { <section class="mt-5 text-sm"><h2 class="mb-1 font-medium">Add-ons</h2><p class="mb-2 text-muted-foreground">Separate programs that may change one part of this server. You can only add and remove them on the server itself.</p>
+          <ul class="divide-y rounded-xl border bg-card">@for (a of addons(); track a.name) { <li class="px-3 py-3"><p class="flex flex-wrap items-center gap-2"><b class="font-medium">{{ a.title }}</b><span hlmBadge [variant]="a.state === 'on' ? 'secondary' : 'outline'">{{ a.state === 'on' ? 'added' : a.state === 'off' ? 'not added' : 'not available here' }}</span></p>
+            <p class="mt-0.5">{{ a.description }}</p>@if (a.state === 'missing') { <p class="mt-0.5 text-muted-foreground">{{ a.text }}</p> } @else { <code class="mt-1 block text-xs break-all">sudo lazysec-worker addon {{ a.state === 'on' ? 'remove' : 'add' }} {{ a.name }}</code> }</li> }</ul></section> }
         @if (s.nginxLog === 'off') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p>The Nginx log does not say which website was asked for. With it, scanners that only know the server’s IP are found sooner.</p><p class="mt-1 text-muted-foreground">You can only turn this on there, because it changes the settings of Nginx. It shows what changes and asks first:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker nginx-log on</code></div> }
         @if (s.docker === 'off') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p>This server has Docker, but the logs of its containers are not read.</p><p class="mt-1 text-muted-foreground">You can only turn this on there, because it needs more rights:</p><code class="mt-1 block text-xs break-all">sudo lazysec-worker docker on</code></div> }
         @if (s.docker === 'on') { <div class="mt-3 rounded-lg border px-3 py-2.5 text-sm"><p class="flex items-center gap-2"><b class="font-medium">Docker</b><span hlmBadge variant="secondary">on</span></p>
@@ -209,29 +216,31 @@ export class OneServer {
   protected exceptions = signal<Exception[]>([]); protected order = signal<Order>({ by: 'module', down: false }); protected RULES: Columns = [[['module', 'Module'], ['explain', 'Name'], ['today', 'In 24 hours'], ['action', 'What it does']]]
   protected ordered = computed(() => sorted(this.rules(), (r, by) => r[by as 'today'], this.order())); protected explain(id: string) { return this.rules().find(r => r.id === id)?.explain ?? id }
   protected trial = viewChild.required(PreviewList); protected hosts = signal<AllowedName[]>([])
-  protected tab = signal<'modules' | 'rules' | 'limits' | 'allowed' | 'abuse' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
+  protected tab = signal<'modules' | 'websites' | 'rules' | 'limits' | 'allowed' | 'abuse' | 'changes'>('rules'); protected problem = signal(''); protected note = signal(''); protected loaded = signal(false)
   protected modules = signal<ModuleInfo[]>([]); protected leaving = signal<ModuleInfo | undefined>(undefined); private off = viewChild<ElementRef<HTMLDialogElement>>('off'); private meanings = inject(Meanings)
   protected MODULE: Record<string, string> = { suggested: 'suggested', missing: 'not found here', broken: 'has a mistake' }
   protected rules = signal<Rule[]>([]); protected limits = signal<Limit[]>([]); protected allowed = signal<Allowed[]>([]); protected changes = signal<Change[]>([])
-  private ALL = [['modules', 'Modules'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
+  private ALL = [['modules', 'Modules'], ['websites', 'Websites'], ['rules', 'Rules'], ['limits', 'Limits'], ['allowed', 'Never blocked'], ['abuse', 'AbuseIPDB'], ['changes', 'Changes']] as const
   /** Workers before 0.5 have no list of modules. AbuseIPDB is always shown, with what is missing for it. */
-  protected tabs = computed(() => this.ALL.filter(t => t[0] !== 'modules' || this.can('modules')))
+  protected tabs = computed(() => this.ALL.filter(t => (t[0] !== 'modules' || this.can('modules')) && (t[0] !== 'websites' || this.can('nginx'))))
   protected ACTIONS = [['block', 'Block'], ['watch', 'Only watch'], ['off', 'Off']] as const
   protected LEVEL = LEVEL; protected val = value
-  protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })
+  protected empty = computed(() => { const t = this.tab(); return t !== 'abuse' && t !== 'websites' && !this[t]().length && !(t === 'allowed' && this.hosts().length) })
   /** Older workers do not know hours and suspects, and refuse nothing they do not know. */
   protected amount(l: Limit, count: HTMLInputElement, within: HTMLInputElement, hours: HTMLInputElement, suspect: HTMLInputElement) { return { id: l.id, count: +count.value, within: +within.value, ...(l.hours ? { hours: +hours.value } : {}), ...(l.suspect ? { suspect: +suspect.value } : {}) } }
   constructor() { effect(() => { this.tab(); if (this.online()) { this.note.set(''); void this.load() } }) }
   protected can(what: string) { return this.online() && this.servers.can(this.id(), what) }
   private async load() {
     const tab = this.tab(); this.loaded.set(false)
-    if (tab === 'abuse') return void this.problem.set('')
-    try { if (tab === 'rules') this.exceptions.set(this.can('exceptions') ? await get<Exception[]>(`/api/servers/${this.id()}/exceptions`) : []); if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
+    if (tab === 'abuse' || tab === 'websites') return void this.problem.set('')
+    try { if (tab === 'modules') this.addons.set(this.can('addons') ? await get<AddonInfo[]>(`/api/servers/${this.id()}/addons`) : []); if (tab === 'rules') this.exceptions.set(this.can('exceptions') ? await get<Exception[]>(`/api/servers/${this.id()}/exceptions`) : []); if (tab === 'allowed') this.hosts.set(this.can('names') ? await get<AllowedName[]>(`/api/servers/${this.id()}/names`) : []); const list = await get<never[]>(`/api/servers/${this.id()}/${tab}`); this[tab].set(list); this.problem.set(''); if (tab === this.tab()) this.loaded.set(true) } catch (e) { this.problem.set(say(e)) }
   }
   protected async change(what: string, body: unknown, done: string) {
     this.problem.set(''); this.note.set('')
     try { await send(`/api/servers/${this.id()}/${what}`, body); if (what === 'module') void this.meanings.load(this.id()); await this.load(); this.note.set(done) } catch (e) { await this.load(); this.problem.set(say(e)) }
   }
+  protected addons = signal<AddonInfo[]>([])
+  protected open(id: number, who: string, yes: boolean, host: boolean) { return this.change('mayopen', { id, private: yes, host }, `${who} ${yes ? 'may open' : 'can no longer open'} private websites.`) }
   protected ask(m: ModuleInfo) { this.leaving.set(m); this.off()?.nativeElement.showModal() }
   protected async drop() { try { await send(`/api/servers/${this.id()}`, undefined, 'DELETE'); void this.router.navigateByUrl('/servers') } catch (e) { this.problem.set(say(e)) } }
 }

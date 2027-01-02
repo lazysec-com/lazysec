@@ -9,6 +9,7 @@ import { mask, People } from './suspects.ts'
 export type Line = { text: string; at?: number }
 const HOUR = 3600000, DAY = 24 * HOUR, TRUST = 7 * DAY
 export const siteName = (host: string) => host.toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
+const LOCAL = INTERNAL.filter(n => !TAILSCALE.some(t => overlap(n, t)))
 export const MOST_COUNTERS = 50_000
 /** How `why` begins when DNS proved that it is one. */
 export const SEARCH_ENGINE = 'a search engine: '
@@ -34,6 +35,16 @@ export class Engine {
   stats = { lines: 0, unknown: 0, recorded: 0 }
   /** For each log file of Nginx: does it say which website was asked for? */
   private named = new Map<string, boolean>()
+  /** How many of the last requests to a website came through a proxy, as far as the log names the website. */
+  private ways = new Map<string, { all: number; through: number }>()
+  private way(site: string, ip: string) {
+    let w = this.ways.get(site)
+    if (!w) { if (this.ways.size >= 2000) return; this.ways.set(site, w = { all: 0, through: 0 }) }
+    if (w.all >= 200) { w.all /= 2; w.through /= 2 }
+    w.all++; if (inside(ip, PROXIES) || inside(ip, LOCAL)) w.through++
+  }
+  /** True if most visitors of a website seem to come through a proxy: then its address is all that Nginx sees. */
+  behindProxy(names: string[]) { const all = names.map(n => this.ways.get(n)).filter(w => !!w), n = all.reduce((a, w) => a + w.all, 0); return n >= 10 && all.reduce((a, w) => a + w.through, 0) > n / 2 }
   get nginxLog() { const all = [...this.named.values()]; return !all.length ? '' : all.includes(true) ? 'on' : 'off' }
 
   /** Called after a visitor was blocked, or would have been. */
@@ -100,6 +111,7 @@ export class Engine {
         const found = readLine(module, line.text)
         if (!found) { this.stats.unknown++; continue }
         if (found.kind.web && module.name === 'nginx' && source?.startsWith('nginx /')) this.named.set(source, !!found.fields.host)
+        if (found.kind.web && found.fields.host) this.way(siteName(found.fields.host).slice(0, 253), found.ip)
         // A log cannot be from the future; a wrong time must not hide an event.
         const at = Math.min(found.at ?? line.at ?? now, now)
         const hit = this.hits(module, found, at)

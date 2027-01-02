@@ -1,0 +1,12 @@
+[Unit]
+Description=lazysec add-on: looks when the worker asks, or when the settings of Nginx change
+
+[Path]
+PathExists=/var/lib/lazysec/nginx-asked
+PathChanged=/etc/nginx
+PathChanged=/etc/nginx/conf.d
+PathChanged=/etc/nginx/sites-enabled
+PathChanged=/etc/nginx/sites-available
+
+[Install]
+WantedBy=multi-user.target

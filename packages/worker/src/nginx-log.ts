@@ -1,54 +1,16 @@
 /** Lets Nginx write more into the access logs it has: first of all which website was asked for. Only the owner's command does this, never the service.
  *  The new fields come after the usual ones, so programs that read the normal format mostly go on working. */
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Module } from './modules.ts'
+import { NGINX, read, runs, settings, write } from './nginx-text.ts'
 import { needRoot, run, yes } from './system.ts'
 
-const NGINX = '/usr/sbin/nginx', BEFORE = '/var/lib/lazysec-update/nginx-before', NAME = 'lazysec', MARK = '# added by: lazysec-worker nginx-log on'
+const BEFORE = '/var/lib/lazysec-update/nginx-before', NAME = 'lazysec', MARK = '# added by: lazysec-worker nginx-log on'
 const COMBINED = '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"', MAIN = `${COMBINED} "$http_x_forwarded_for"`
 /** Nginx writes a quote inside a value as \x22, so nobody can make one of these up. */
 const MORE = 'host="$host" port=$server_port time=$request_time upstream="$upstream_addr" upstream_status="$upstream_status" id=$request_id'
 const FORMAT = `log_format ${NAME} '${COMBINED} ${MORE}'; ${MARK}`, ADDED = ` ' ${MORE}'`
-
-type Word = { text: string; start: number; end: number }
-type Statement = { words: Word[]; end: number; block: boolean; inside: string[] }
-
-/** Nginx's own rules for words, quotes and comments. */
-function read(text: string, file: string): Statement[] {
-  const out: Statement[] = [], inside: string[] = []
-  let words: Word[] = [], i = 0
-  const wrong = () => new Error(`${file} could not be understood, so nothing was changed`)
-  while (i < text.length) {
-    const c = text[i]!
-    if (/\s/.test(c)) i++
-    else if (c === '#') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end }
-    else if (c === ';') { if (!words.length) throw wrong(); out.push({ words, end: i, block: false, inside: [...inside] }); words = []; i++ }
-    else if (c === '{') {
-      if (!words.length) throw wrong()
-      out.push({ words, end: i, block: true, inside: [...inside] }); i++
-      if (words[0]!.text.endsWith('_by_lua_block')) for (let open = 1; open; i++) { if (i >= text.length) throw wrong(); if (text[i] === '{') open++; else if (text[i] === '}') open-- }
-      else inside.push(words[0]!.text)
-      words = []
-    } else if (c === '}') { if (words.length || inside.pop() === undefined) throw wrong(); i++ }
-    else {
-      const start = i, quote = c === '"' || c === "'" ? c : ''
-      let word = ''
-      if (quote) i++
-      for (;; i++) {
-        const x = text[i]
-        if (x === undefined) { if (quote) throw wrong(); break }
-        if (x === '\\' && i + 1 < text.length) { const next = text[++i]!; word += `"'\\`.includes(next) ? next : `\\${next}`; continue }
-        if (quote ? x === quote : /[\s;]/.test(x) || (x === '{' && text[i - 1] !== '$')) break
-        word += x
-      }
-      if (quote) i++
-      words.push({ text: word, start, end: i })
-    }
-  }
-  if (words.length || inside.length) throw wrong()
-  return out
-}
 
 export type Plan = { files: Map<string, string>; /** Logs with a format of their own. */ other: string[]; done: number }
 /** What the files would become. `reads` says which logs lazysec reads; others are left alone. */
@@ -103,20 +65,11 @@ export function changes(before: string, after: string): string[] {
   return out
 }
 
-const runs = () => existsSync(NGINX) && run('systemctl', 'is-active', '--quiet', 'nginx.service').ok
 const reading = (modules: Module[]) => { const globs = modules.filter(m => m.name === 'nginx').flatMap(m => m.sources).flatMap(s => s.type === 'file' ? s.paths : []).map(p => new Bun.Glob(p)); return (log: string) => globs.some(g => g.match(log)) }
 function look(on: boolean, modules: Module[]): Plan & { old: Map<string, string> } {
-  const all = run(NGINX, '-T')
-  if (!all.ok) throw new Error(`Nginx's own check finds a mistake in its settings. Repair that first: ${all.text.split('\n').find(l => /\[emerg\]/.test(l))?.slice(0, 300) ?? 'sudo nginx -t'}`)
-  // As bytes, so that unusual characters stay what they are.
-  const old = new Map([...all.text.matchAll(/^# configuration file (\/.+):$/gm)].map(m => m[1]!).filter(f => existsSync(f)).map(f => realpathSync(f)).map(f => [f, readFileSync(f, 'latin1')] as const))
+  const old = new Map([...settings()].map(([, f]) => [f.real, f.text] as const))
   return { old, ...planLog(old, on, reading(modules), /--http-log-path=(\/\S+)/.exec(run(NGINX, '-V').text)?.[1]) }
 }
-function write(file: string, text: string) {
-  const s = statSync(file), next = join(dirname(file), `.${basename(file)}.lazysec-new`)
-  writeFileSync(next, text, { encoding: 'latin1', mode: 0o600 }); chownSync(next, s.uid, s.gid); chmodSync(next, s.mode & 0o7777); renameSync(next, file)
-}
-
 /** True when this server has something to change: then the installation asks. */
 export function couldLog(modules: Module[]): boolean { try { return runs() && look(true, modules).files.size > 0 } catch { return false } }
 

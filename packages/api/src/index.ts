@@ -4,7 +4,7 @@ export { problem, type Schema } from './schema.ts'
 export * from './invite.ts'
 export * from './ip.ts'
 
-export const API = { major: 1, minor: 8 } as const
+export const API = { major: 1, minor: 9 } as const
 export const PORT = 9119
 
 export type Action = 'block' | 'watch' | 'off'
@@ -49,9 +49,10 @@ export type ModuleInfo = {
   fixed: boolean
   text: string
 }
-export type Allowed = { id: number; ip: string; name: string; at: number; by: string }
+/** private: may also open private websites. */
+export type Allowed = { id: number; ip: string; name: string; at: number; by: string; private?: boolean }
 /** A host name whose address is never blocked, also after it changes, such as a home connection. ips: where it leads now. */
-export type AllowedName = { id: number; host: string; ips: string[]; looked: number; problem: string; name: string; at: number; by: string }
+export type AllowedName = { id: number; host: string; ips: string[]; looked: number; problem: string; name: string; at: number; by: string; private?: boolean }
 /** A network whose addresses attacked together: each that attacks again is blocked at once. */
 export type Range = { id: number; net: string; at: number; until: number; reason: string }
 /** An attacker that also got normal answers. check: sent data, or an attack was answered. look: saw several different pages. wrong: looks like a normal visitor. */
@@ -88,6 +89,20 @@ export type Group = { key: string; count: number; visitors: number; first: numbe
 /** from: how far back there is something to read. complete: false if it took too long, then only the time after `from` is complete. unread: log files without permission or damaged.
  *  different: how many groups there are. more: there were too many groups, and the rarest are left out. */
 export type History = { since: number; until: number; from: number; complete: boolean; unread: number; total: number; chart: number[]; list: Request[]; groups: Group[]; different: number; more: boolean }
+/** A separate program that may change one part of the server. Only a command on the server adds one. off: it would fit here. missing: it would not, `text` says why. */
+export type AddonInfo = { name: string; title: string; description: string; state: 'on' | 'off' | 'missing'; version: string; text: string }
+/** private: only chosen addresses get in. ready: Nginx really does what was chosen; if not, `problem` says why. own: its settings have allow or deny rules too. forwards: it only sends visitors on. */
+export type Site = { name: string; names: string[]; private: boolean; ready: boolean; problem: string; own: boolean; forwards: boolean }
+/** What the add-on nginx does. state: off: not added. waiting: a change is not done yet. closed: why websites cannot be private here, or ''.
+ *  refuse: attacks get 403 at the first request. fresh: new websites begin as private. friends: how many addresses may open private websites. */
+export type Nginx = {
+  state: 'off' | 'ok' | 'waiting' | 'problem'; text: string; at: number; closed: string; refuse: boolean; fresh: boolean; friends: number
+  /** active: the rule blocks; one that only watches refuses nothing. */
+  rules: { id: string; explain: string; on: boolean; active: boolean }[]
+  sites: Site[]; repairs: { at: number; site: string }[]
+}
+/** Requests of the last days that would have been refused. passed: how many of them got a normal answer, which is worth a look. */
+export type Refusals = { since: number; total: number; passed: number; list: { rule: string; site: string; path: string; count: number; passed: number; last: number }[] }
 export type Change = { id: number; at: number; by: string; what: string }
 
 const text: Schema = { type: 'string' }, number: Schema = { type: 'integer' }
@@ -208,6 +223,29 @@ export const ROUTES = {
     body: { type: 'object', required: ['rule', 'site'], properties: { rule: { type: 'string', pattern: '^[a-z0-9-]{1,60}$' }, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$', description: 'For example www.example.com' } } },
   },
   endException: { method: 'DELETE', path: '/v1/exceptions/{id}', right: 'write', summary: 'The rule counts there again', parameters: [NUMBER] },
+  addons: { method: 'GET', path: '/v1/addons', right: 'read', summary: 'Add-ons: programs that may change one part of the server. They are added only by a command on the server', answer: list(object({ name: text, title: text, description: text, state: text, version: text, text })) },
+  nginx: { method: 'GET', path: '/v1/nginx', right: 'read', summary: 'What the add-on nginx does: refused attacks and private websites', answer: { type: 'object', properties: {}, additionalProperties: true } },
+  setNginx: {
+    method: 'PATCH', path: '/v1/nginx', right: 'write', summary: 'Refuse clear attacks at the first request, and let new websites begin as private. Changes what is given',
+    body: { type: 'object', properties: { refuse: { type: 'boolean' }, fresh: { type: 'boolean' } } },
+  },
+  refuseRule: {
+    method: 'PATCH', path: '/v1/nginx/rules/{id}', right: 'write', summary: 'Refuse the attacks of this rule, or only count them', parameters: [ID],
+    body: { type: 'object', required: ['on'], properties: { on: { type: 'boolean' } } },
+  },
+  refusals: { method: 'GET', path: '/v1/nginx/refusals', right: 'read', summary: 'What would have been refused in the last 7 days', answer: object({ since: number, total: number, passed: number, list: list(object({ rule: text, site: text, path: text, count: number, passed: number, last: number })) }) },
+  site: {
+    method: 'PATCH', path: '/v1/nginx/sites', right: 'write', summary: 'Make a website private or public. The name is the one from /v1/nginx',
+    body: { type: 'object', required: ['name', 'private'], properties: { name: { type: 'string', pattern: '^[!-~]{0,253}$', maxLength: 253 }, private: { type: 'boolean' }, force: { type: 'boolean', description: 'Also if its visitors seem to come through a proxy' } } },
+  },
+  mayOpen: {
+    method: 'PATCH', path: '/v1/allowed/{id}', right: 'write', summary: 'Let an allowed address open private websites, or not', parameters: [NUMBER],
+    body: { type: 'object', required: ['private'], properties: { private: { type: 'boolean' } } },
+  },
+  nameMayOpen: {
+    method: 'PATCH', path: '/v1/names/{id}', right: 'write', summary: 'Let the address of a host name open private websites, or not', parameters: [NUMBER],
+    body: { type: 'object', required: ['private'], properties: { private: { type: 'boolean' } } },
+  },
   changes: { method: 'GET', path: '/v1/changes', right: 'read', summary: 'What was changed, and with which key', answer: list(object({ id: number, at: number, by: text, what: text })) },
   openapi: { method: 'GET', path: '/v1/openapi.json', right: 'read', summary: 'This description', answer: { type: 'object', properties: {}, additionalProperties: true } },
 } as const satisfies Record<string, Route>

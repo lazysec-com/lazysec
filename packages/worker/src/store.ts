@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import type { Action, Allowed, AllowedName, Amount, Change, Decision, Event, Exception, Range } from '@lazysec/api'
 
 export const MOST_EVENTS = 1_000_000
-type Kind = 'rule' | 'limit' | 'module' | 'abuse'
+type Kind = 'rule' | 'limit' | 'module' | 'abuse' | 'site' | 'nginx'
 type Row = { id: number; at: number; module: string; event: string; ip: string; rules: string; text: string; fields: string }
 const event = (r: Row): Event & { id: number } => ({ ...r, rules: JSON.parse(r.rules), fields: JSON.parse(r.fields) })
 
@@ -31,6 +31,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS reported(ip TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS exceptions(id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, site TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL, UNIQUE(rule, site));
       CREATE TABLE IF NOT EXISTS listed(ip TEXT PRIMARY KEY) WITHOUT ROWID;`)
+    // Who may open private websites. An older worker does not look at this column.
+    for (const t of ['allowed', 'names']) if (!(this.db.query(`PRAGMA table_info(${t})`).all() as { name: string }[]).some(c => c.name === 'private')) this.db.exec(`ALTER TABLE ${t} ADD COLUMN private INTEGER NOT NULL DEFAULT 0`)
   }
   together<T>(work: () => T): T { return this.db.transaction(work).immediate() }
 
@@ -100,11 +102,12 @@ export class Store {
     return new Map(rows.map(r => [r.rule, r.n]))
   }
 
-  allowed() { return this.db.query('SELECT * FROM allowed ORDER BY id').all() as Allowed[] }
+  allowed() { return (this.db.query('SELECT * FROM allowed ORDER BY id').all() as Allowed[]).map(a => ({ ...a, private: !!a.private })) }
+  mayOpen(what: 'allowed' | 'names', id: number, on: boolean) { return this.db.query(`UPDATE ${what} SET private = ? WHERE id = ?`).run(on ? 1 : 0, id).changes > 0 }
   allow(ip: string, name: string, by: string, at: number) { return this.db.query('INSERT INTO allowed(ip, name, at, by) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(ip, name, at, by).changes > 0 }
   disallow(id: number) { return (this.db.query('DELETE FROM allowed WHERE id = ? RETURNING *').get(id) as Allowed | null) ?? undefined }
 
-  names() { return (this.db.query('SELECT * FROM names ORDER BY id').all() as (Omit<AllowedName, 'ips'> & { ips: string; found: number })[]).map(n => ({ ...n, ips: JSON.parse(n.ips) as string[] })) }
+  names() { return (this.db.query('SELECT * FROM names ORDER BY id').all() as (Omit<AllowedName, 'ips'> & { ips: string; found: number })[]).map(n => ({ ...n, private: !!n.private, ips: JSON.parse(n.ips) as string[] })) }
   allowName(host: string, name: string, by: string, at: number) { return this.db.query('INSERT INTO names(host, name, at, by) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').run(host, name, at, by).changes > 0 }
   foundName(id: number, ips: string[], looked: number, found: number, problem: string) { this.db.query('UPDATE names SET ips = ?, looked = ?, found = ?, problem = ? WHERE id = ?').run(JSON.stringify(ips), looked, found, problem, id) }
   disallowName(id: number) { return (this.db.query('DELETE FROM names WHERE id = ? RETURNING host').get(id) as { host: string } | null)?.host }
@@ -150,6 +153,7 @@ export class Store {
     if (value === undefined) this.db.query('DELETE FROM settings WHERE name = ?').run(`${kind}:${id}`)
     else this.db.query('INSERT OR REPLACE INTO settings VALUES (?, ?)').run(`${kind}:${id}`, JSON.stringify(value))
   }
+  clear(kind: Kind) { this.db.query('DELETE FROM settings WHERE name LIKE ?').run(kind + ':%') }
   changed(by: string, what: string, at: number) { this.db.query('INSERT INTO changes(at, by, what) VALUES (?, ?, ?)').run(at, by, what) }
   changes() { return this.db.query('SELECT * FROM changes ORDER BY id DESC LIMIT 500').all() as Change[] }
 

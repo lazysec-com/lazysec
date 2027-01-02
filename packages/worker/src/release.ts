@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto'
 import { openSync, closeSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUILD } from './build.ts'
+import { isVersion, newer } from './version.ts'
+
+export { newer }
 
 export const WAIT = 24 * 3600000
 export type Setting = 'on' | 'off' | 'early'
@@ -12,18 +15,11 @@ export type Channel = { url: string; list: string; purpose: string }
 export const WORKER: Channel = { url: BUILD.url, list: 'release.txt', purpose: 'lazysec-release' }, MODULES: Channel = { url: BUILD.modules, list: 'modules.txt', purpose: 'lazysec-modules' }
 export type State = { at: number; state: 'newest' | 'waiting' | 'updated' | 'failed' | 'problem'; text: string; available: string | null; failed: string | null; modules?: State }
 
-const numbers = (v: string) => /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.exec(v)?.slice(1).map(Number)
-export function newer(a: string, b: string): boolean {
-  const x = numbers(a), y = numbers(b)
-  if (!x || !y) throw new Error('This is not a version')
-  for (const i of [0, 1, 2]) if (x[i] !== y[i]) return x[i]! > y[i]!
-  return false
-}
 /** release.txt is plain text, so the install script can read it too. */
 export function readRelease(text: string, purpose = WORKER.purpose): Release {
   const [first, version, date, urgent, ...rest] = text.split('\n'), value = (line: string | undefined, name: string) => line?.startsWith(`${name} `) ? line.slice(name.length + 1) : ''
   const v = value(version, 'version'), d = value(date, 'date'), u = value(urgent, 'urgent'), files = new Map<string, string>()
-  if (first !== `${purpose} 1` || !numbers(v) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(d) || Number.isNaN(Date.parse(d)) || !['yes', 'no'].includes(u) || rest.pop() !== '') throw new Error('The list of the release is damaged')
+  if (first !== `${purpose} 1` || !isVersion(v) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(d) || Number.isNaN(Date.parse(d)) || !['yes', 'no'].includes(u) || rest.pop() !== '') throw new Error('The list of the release is damaged')
   for (const line of rest) {
     const m = /^([0-9a-f]{64}) {2}([a-z0-9][a-z0-9.-]{0,80})$/.exec(line)
     if (!m || files.has(m[2]!)) throw new Error('The list of the release is damaged')
@@ -69,13 +65,13 @@ export async function newest(folder: string, c = WORKER): Promise<Release> {
   await verify(text, readFileSync(join(folder, 'downloaded.sig')), folder, BUILD.signers, c.purpose)
   return readRelease(text.toString('utf8'), c.purpose)
 }
-export const packageName = () => `lazysec-worker-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}.tar.gz`
+export const packageName = (program = 'lazysec-worker') => `${program}-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}.tar.gz`
 /** Returns the unpacked folder. Nothing is unpacked before its checksum is proven. */
-export async function fetchPackage(r: Release, folder: string, c = WORKER): Promise<string> {
-  const name = c === WORKER ? packageName() : 'lazysec-modules.tar.gz', want = r.files.get(name), file = join(folder, name)
+export async function fetchPackage(r: Release, folder: string, c = WORKER, name = c === WORKER ? packageName() : 'lazysec-modules.tar.gz', inside = c === WORKER ? 'lazysec-worker' : 'lazysec-modules'): Promise<string> {
+  const want = r.files.get(name), file = join(folder, name)
   if (!want) throw new Error(`Version ${r.version} has no ${name}`)
   if (await fetchTo(c.url, name, file, c === WORKER ? 300_000_000 : 5_000_000) !== want) throw new Error('The download is damaged or was changed: nothing was installed')
   const p = Bun.spawn(['/usr/bin/tar', '--no-same-owner', '-xzf', file, '-C', folder], { stdout: 'ignore', stderr: 'pipe', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } })
   if (await p.exited !== 0) throw new Error('The download could not be unpacked')
-  return join(folder, c === WORKER ? 'lazysec-worker' : 'lazysec-modules')
+  return join(folder, inside)
 }

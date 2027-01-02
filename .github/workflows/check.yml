@@ -21,7 +21,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run check
       - run: bun run modules
-      - run: bun test --timeout 20000 packages
+      - run: bun test --timeout 20000 packages addons
       - run: bash tests/release.sh
       - run: bash tests/modules-release.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

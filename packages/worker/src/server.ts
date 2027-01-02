@@ -15,6 +15,8 @@ import type { Names } from './names.ts'
 import { preview } from './preview.ts'
 import type { Store } from './store.ts'
 import type { Sources } from './sources.ts'
+import { listAddons } from './addons.ts'
+import type { Websites } from './websites.ts'
 
 const QUEUE = 4_000_000, HEARTBEAT = 15000, MOST_VIEWERS = 50, REPLAY = 50_000
 
@@ -43,6 +45,8 @@ export class Api {
   catalog: Catalog | undefined
   abuse: Abuse | undefined
   names: Names | undefined
+  websites: Websites | undefined
+  addons = listAddons
   private trying = false
   private searching = 0
   private turn: Promise<unknown> = Promise.resolve()
@@ -91,7 +95,7 @@ export class Api {
   private check() {
     this.keys.refresh()
     const version = this.store.version()
-    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync(); void this.names?.look(Date.now()) } // changed by a command
+    if (version !== this.version) { this.version = version; this.apply(); void this.blocker?.sync(); void this.names?.look(Date.now()); this.websites?.sync(Date.now()) } // changed by a command
     for (const v of this.viewers) if (!this.keys.valid(v.key)) this.end(v)
     for (const [ip, w] of this.wrong) if (w.since < Date.now() - 60000) this.wrong.delete(ip)
   }
@@ -149,6 +153,7 @@ export class Api {
         if (wrong) throw new Refusal(400, wrong)
       }
       const result = route.stream ? this.live(key, given.all === 'true', request.headers.get('last-event-id')) : await this.do(name, key, given, body, request.signal)
+      if (route.method !== 'GET') this.websites?.sync(Date.now())
       return result instanceof Response ? result : Response.json(result ?? { ok: true }, { headers: { 'cache-control': 'no-store' } })
     }
     throw new Refusal(other ? 405 : 404, other ? 'This address does not do that' : 'There is nothing here. See /v1/openapi.json')
@@ -281,12 +286,50 @@ export class Api {
         return change(`turned off ${rule.id} for ${site}`, () => { if (!store.except(rule.id, site, key.name, now)) throw new Refusal(409, 'This is already turned off there') })
       }
       case 'endException': { const x = store.exceptions().find(x => x.id === Number(given.id)); return change(`turned on ${x?.rule ?? 'a rule'} for ${x?.site ?? ''} again`, () => { if (!store.endException(Number(given.id))) throw new Refusal(404, 'There is no such entry') }) }
+      case 'addons': return this.addons()
+      case 'nginx': return this.websites?.facts(now) ?? {}
+      case 'refusals': return this.nginx().refusals(now)
+      case 'setNginx': {
+        const w = this.nginx()
+        for (const k of ['refuse', 'fresh'] as const) if (typeof body[k] === 'boolean') {
+          if (k === 'fresh' && body[k]) this.closable(w)
+          change(k === 'refuse' ? `Nginx ${body[k] ? 'refuses' : 'no longer refuses'} clear attacks` : `new websites begin as ${body[k] ? 'private' : 'public'}`, () => w.set(k, body[k] as boolean))
+        }
+        return this.carried(w)
+      }
+      case 'refuseRule': {
+        const w = this.nginx()
+        change(`Nginx ${body.on ? 'refuses' : 'does not refuse'} ${given.id}`, () => { if (!w.refuseRule(String(given.id), body.on === true)) throw new Refusal(404, 'There is no such rule, or it is not clear enough to refuse a visitor at once') })
+        return this.carried(w)
+      }
+      case 'site': {
+        const w = this.nginx(), site = w.site(String(body.name)), close = body.private === true
+        if (!site) throw new Refusal(404, 'There is no such website')
+        if (close) {
+          this.closable(w)
+          if (site.problem) throw new Refusal(409, `This website cannot be made private: ${site.problem}`)
+          if (!w.facts(now).friends) throw new Refusal(409, 'Nobody could open it. First choose an address that may open private websites, under "Never blocked"')
+          if (body.force !== true && engine.behindProxy([site.name, ...site.names])) throw new Refusal(409, 'Most visitors of this website come through a proxy, so Nginx only sees the address of that. Nobody could open it, or everybody. Send "force": true if you are sure')
+        }
+        change(`website ${site.name || '(no name)'} is ${close ? 'private' : 'public'}`, () => w.setSite(site.name, close))
+        return this.carried(w)
+      }
+      case 'mayOpen': case 'nameMayOpen': {
+        const what = name === 'mayOpen' ? 'allowed' : 'names', id = Number(given.id), a = what === 'allowed' ? store.allowed().find(a => a.id === id)?.ip : store.names().find(n => n.id === id)?.host
+        if (!a) throw new Refusal(404, 'There is no such entry')
+        change(`${a} ${body.private ? 'may' : 'may no longer'} open private websites`, () => store.mayOpen(what, id, body.private === true))
+        return this.websites?.here ? this.carried(this.websites) : undefined
+      }
       case 'changes': return store.changes()
       case 'openapi': return openapi(VERSION)
       case 'live': throw new Error('handled before')
     }
   }
 
+  private nginx() { if (!this.websites?.here) throw new Refusal(409, 'This needs the add-on nginx. On the server: sudo lazysec-worker addon add nginx'); return this.websites }
+  private closable(w: Websites) { const why = w.result()?.closed; if (why) throw new Refusal(409, `Websites cannot be made private here. ${why}`) }
+  /** The answer comes when Nginx really does it, or says why not. */
+  private async carried(w: Websites) { const wrong = await w.done(); if (wrong) throw new Refusal(409, `Saved, but not done yet: ${wrong}`) }
   /** Only the other settings that were given change; a limit without a number for suspects does not get one. */
   private amount(id: string, body: Record<string, unknown>): Amount {
     const limit = this.engine.limits.get(id)

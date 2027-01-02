@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 import { HOST_NAME, ROUTES, inside, network, inviteProblem, overlap, isTailscale, problem, readInvite, type Invite, type Net, type Schema } from '@lazysec/api'
 import type { News } from './messages.ts'
 import { SHORTEST, type Vault } from './vault.ts'
-import { ask, CLEAN, cleanAbuse, cleanHistory, cleanLookup, cleanPreview, cleanScore, hello, Problem, Workers } from './workers.ts'
+import { ask, CLEAN, cleanAbuse, cleanHistory, cleanLookup, cleanNginx, cleanPreview, cleanRefusals, cleanScore, hello, Problem, Workers } from './workers.ts'
 
 /** The Tailscale address of this computer: on Linux the interface is called tailscale0, on a Mac utun and a number. */
 export function tailscaleAddress(all = networkInterfaces()): string | undefined {
@@ -232,9 +232,11 @@ export class App {
     }
     // One server. The worker checks the right of the key again, and every value.
     if (id?.[2]) {
-      const link = this.workers.get(id[1]!), what = id[2], clean = CLEAN[what], go = async (path: string, method: string, v?: unknown) => { await ask(link.server, path, { method, body: v }); void link.refresh().catch(() => {}); return Response.json({ ok: true }) }
+      const link = this.workers.get(id[1]!), what = id[2], clean = CLEAN[what], go = async (path: string, method: string, v?: unknown, wait?: number) => { await ask(link.server, path, { method, body: v, wait }); void link.refresh().catch(() => {}); return Response.json({ ok: true }) }
       const same = (c: (v: unknown) => unknown) => async (path: string, method: string, v?: unknown, wait?: number) => Response.json(c(await ask(link.server, path, { method, body: v, wait })))
       if (method === 'GET' && what === 'abuse') return same(cleanAbuse)('/v1/abuse', 'GET')
+      if (method === 'GET' && what === 'nginx') return same(cleanNginx)('/v1/nginx', 'GET')
+      if (method === 'GET' && what === 'refusals') return same(cleanRefusals)('/v1/nginx/refusals', 'GET', undefined, 30000)
       if (method === 'GET' && clean) { const list = await ask(link.server, `/v1/${what}`); return Response.json((Array.isArray(list) ? list : []).slice(0, 1000).map(clean)) }
       if (method === 'POST') switch (what) {
         case 'rule': { const b = await body({ type: 'object', required: ['id', 'action'], properties: { id: NAME_OF, action: { type: 'string', enum: ['block', 'watch', 'off', 'original'] } } }); return go(`/v1/rules/${b.id}`, 'PATCH', { action: b.action }) }
@@ -252,6 +254,11 @@ export class App {
         case 'disallow': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/allowed/${b.id}`, 'DELETE') }
         case 'except': { const b = await body({ type: 'object', required: ['rule', 'site'], properties: { rule: NAME_OF, site: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,253}$' } } }); return go('/v1/exceptions', 'POST', { rule: b.rule, site: b.site }) }
         case 'endexception': { const b = await body({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }); return go(`/v1/exceptions/${b.id}`, 'DELETE') }
+        // The worker answers when Nginx really does it, which can take some seconds.
+        case 'nginx': { const b = await body({ type: 'object', properties: { refuse: { type: 'boolean' }, fresh: { type: 'boolean' } } }); return go('/v1/nginx', 'PATCH', b, 15000) }
+        case 'refuserule': { const b = await body({ type: 'object', required: ['id', 'on'], properties: { id: NAME_OF, on: { type: 'boolean' } } }); return go(`/v1/nginx/rules/${b.id}`, 'PATCH', { on: b.on }, 15000) }
+        case 'site': { const b = await body({ type: 'object', required: ['name', 'private'], properties: { name: { type: 'string', pattern: '^[!-~]{0,253}$', maxLength: 253 }, private: { type: 'boolean' }, force: { type: 'boolean' } } }); return go('/v1/nginx/sites', 'PATCH', b, 15000) }
+        case 'mayopen': { const b = await body({ type: 'object', required: ['id', 'private'], properties: { id: { type: 'integer' }, private: { type: 'boolean' }, host: { type: 'boolean' } } }); return go(`/v1/${b.host ? 'names' : 'allowed'}/${b.id}`, 'PATCH', { private: b.private }, 15000) }
         case 'update': return go('/v1/update', 'POST')
       }
     }
